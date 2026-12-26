@@ -350,7 +350,7 @@
 </html></script>
 
 <script id="core-src" type="text/plain">/* ============================================================
-   HTML 页内编辑器 · 核心（通用版）v1.2
+   HTML 页内编辑器 · 核心（通用版）v1.3
    用于：浏览器扩展 / 独立编辑器 / 任意页面手动注入
 
    用法：
@@ -375,7 +375,7 @@
   if (window.__HEDIT__) return;
 
   var W = window;
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var SVGNS = 'http://www.w3.org/2000/svg';
   var HOST_ID = '__hedit_host';
   var HIST_LIMIT = 100;
@@ -426,6 +426,7 @@
   var uidSeq = 0;
   var uidMap = new WeakMap();
   var moveState = new WeakMap();
+  var scaleOnly = new WeakSet();  /* 记录无法用 width / height 调整、只能走变换缩放的元素 */
   var hist = { undo: [], redo: [] };
   var boxCache = {};
   var colorProbe = null;
@@ -477,6 +478,12 @@
 
   function fmtNum(n) {
     var v = round2(n);
+    return String(v === 0 ? 0 : v);
+  }
+
+  /* 缩放系数比平移需要更高精度，否则大元素拖动时会一格一格地跳 */
+  function fmtScale(n) {
+    var v = Math.round(n * 1e6) / 1e6;
     return String(v === 0 ? 0 : v);
   }
 
@@ -572,10 +579,16 @@
     return s || 1;
   }
 
+  /* 最外层的 <svg> 是父文档里的替换元素：它的 CSS transform（translate / scale）以父级 CSS 像素为单位，
+     与内部图形使用的 SVG 用户坐标不同。内部图形与嵌套 svg 继续使用 getScreenCTM。 */
+  function isOuterSVG(el) {
+    return isSVG(el) && el.tagName && el.tagName.toLowerCase() === 'svg' && (!el.parentNode || !isSVG(el.parentNode));
+  }
+
   /* 元素在屏幕上的线性变换矩阵（不含平移分量，只用于位移方向与缩放换算） */
   function linearTransform(el) {
     try {
-      if (isSVG(el) && typeof el.getScreenCTM === 'function') {
+      if (isSVG(el) && !isOuterSVG(el) && typeof el.getScreenCTM === 'function') {
         var ctm = el.getScreenCTM();
         if (ctm) return new DOMMatrix([ctm.a, ctm.b, ctm.c, ctm.d, 0, 0]);
       }
@@ -598,10 +611,21 @@
     return { a: s, b: 0, c: 0, d: s };
   }
 
-  /* 把屏幕上的像素位移换成元素本地的位移（考虑父级 / 自身的旋转、缩放） */
+  /* 去掉编辑器追加的 scale 之后的线性矩阵（当前祖先与元素原始变换 × 原始变换）。
+     实时从计算样式推导，因此祖先缩放 / 旋转等动态变化（如舞台整体缩放）也能正确换算。 */
+  function baseLinear(el) {
+    var m = linearTransform(el);
+    var mm = moveState.get(el);
+    if (mm && isFinite(mm.sx) && isFinite(mm.sy) && mm.sx > 1e-9 && mm.sy > 1e-9) {
+      return { a: m.a / mm.sx, b: m.b / mm.sx, c: m.c / mm.sy, d: m.d / mm.sy };
+    }
+    return { a: m.a, b: m.b, c: m.c, d: m.d };
+  }
+
+  /* 把屏幕位移换成元素本地未缩放坐标中的位移（不受编辑器追加的 scale 影响） */
   function screenDeltaToLocal(el, dx, dy) {
     try {
-      var m = linearTransform(el);
+      var m = baseLinear(el);
       var det = m.a * m.d - m.b * m.c;
       if (Math.abs(det) > 1e-9) {
         var x = (m.d * dx - m.c * dy) / det;
@@ -613,20 +637,20 @@
     return { x: dx / s, y: dy / s };
   }
 
-  /* 元素本地单位 → 屏幕像素的近似倍率（用于宽高、字号、圆角的面板换算） */
+  /* 元素本地单位 → 屏幕像素的近似倍率（不含追加缩放，用于字号、圆角的换算） */
   function screenScale(el) {
     try {
-      var m = linearTransform(el);
+      var m = baseLinear(el);
       var det = Math.abs(m.a * m.d - m.b * m.c);
       if (det > 1e-9) return Math.sqrt(det);
     } catch (e) {}
     return pageScale(el) || 1;
   }
 
-  /* 元素本地 x / y 两个轴各自映射到屏幕的倍率（非等比缩放时宽高分别换算） */
+  /* 元素本地 x / y 两个轴各自映射到屏幕的倍率（不含追加缩放；非等比缩放时宽高分别换算） */
   function screenAxes(el) {
     try {
-      var m = linearTransform(el);
+      var m = baseLinear(el);
       var sx = Math.sqrt(m.a * m.a + m.b * m.b);
       var sy = Math.sqrt(m.c * m.c + m.d * m.d);
       if (sx > 1e-6 && sy > 1e-6) return { x: sx, y: sy };
@@ -635,7 +659,11 @@
     return { x: s, y: s };
   }
 
-  /* ---------------- 平移（叠加在原有内联 transform 之后） ---------------- */
+  /* ---------------- 变换（叠加在原有内联 transform 之后） ----------------
+     写法：<原始变换> translate(tx, ty) scale(sx, sy)
+     - 首次需要时把原始内联变换（或样式表的计算矩阵）固化为 base；
+       不含追加缩放的线性基准每次由计算样式实时推导（baseLinear），以反映祖先变换的动态变化
+     - tx / ty 用于移动与锚点补偿；sx / sy 用于“视觉缩放”方式调整大小 */
   function getMove(el) {
     var m = moveState.get(el);
     if (!m) {
@@ -649,30 +677,48 @@
           if (ct && ct !== 'none') base = ct;
         } catch (e) {}
       }
-      m = { base: base, tx: 0, ty: 0 };
+      m = { base: base, tx: 0, ty: 0, sx: 1, sy: 1 };
       moveState.set(el, m);
     }
+    if (m.sx === undefined) m.sx = 1;
+    if (m.sy === undefined) m.sy = 1;
     return m;
   }
 
-  function writeMove(el, tx, ty) {
+  function writeTransform(el, tx, ty, sx, sy) {
     var m = getMove(el);
     m.tx = tx; m.ty = ty;
-    var tail = (Math.abs(tx) > 1e-9 || Math.abs(ty) > 1e-9)
-      ? 'translate(' + fmtNum(tx) + 'px, ' + fmtNum(ty) + 'px)' : '';
-    var val = m.base ? (m.base + (tail ? ' ' + tail : '')) : tail;
+    if (sx !== undefined && isFinite(sx)) m.sx = sx;
+    if (sy !== undefined && isFinite(sy)) m.sy = sy;
+    var parts = [];
+    if (m.base) parts.push(m.base);
+    if (Math.abs(m.tx) > 1e-9 || Math.abs(m.ty) > 1e-9) {
+      parts.push('translate(' + fmtNum(m.tx) + 'px, ' + fmtNum(m.ty) + 'px)');
+    }
+    if (Math.abs(m.sx - 1) > 1e-6 || Math.abs(m.sy - 1) > 1e-6) {
+      parts.push('scale(' + fmtScale(m.sx) + ', ' + fmtScale(m.sy) + ')');
+    }
+    var val = parts.join(' ');
     if (val) el.style.transform = val;
     else el.style.removeProperty('transform');
   }
 
-  function restoreMove(el, tx, ty) {
+  /* 只更新平移，保留当前缩放 */
+  function writeMove(el, tx, ty) {
+    var m = getMove(el);
+    writeTransform(el, tx, ty, m.sx, m.sy);
+  }
+
+  function restoreMove(el, tx, ty, sx, sy) {
     var m = getMove(el);
     m.tx = tx; m.ty = ty;
+    if (sx !== undefined && isFinite(sx)) m.sx = sx;
+    if (sy !== undefined && isFinite(sy)) m.sy = sy;
   }
 
   function snapshotMove(el) {
     var m = getMove(el);
-    return { style: el.getAttribute('style'), tx: m.tx, ty: m.ty };
+    return { style: el.getAttribute('style'), tx: m.tx, ty: m.ty, sx: m.sx, sy: m.sy };
   }
 
   function applyStyleAttr(el, str) {
@@ -802,7 +848,7 @@
   function commitMove(el, before, opts) {
     opts = opts || {};
     var m = getMove(el);
-    var after = { style: el.getAttribute('style'), tx: m.tx, ty: m.ty };
+    var after = { style: el.getAttribute('style'), tx: m.tx, ty: m.ty, sx: m.sx, sy: m.sy };
     if ((after.style || '') === (before.style || '')) {
       if (before.style === null && after.style !== null && after.style === '') el.removeAttribute('style');
       return false;
@@ -811,8 +857,8 @@
       label: opts.label || '移动元素',
       mergeKey: 'move:' + uid(el),
       session: opts.session || null,
-      undo: function () { applyStyleAttr(el, before.style); restoreMove(el, before.tx, before.ty); },
-      redo: function () { applyStyleAttr(el, after.style); restoreMove(el, after.tx, after.ty); }
+      undo: function () { applyStyleAttr(el, before.style); restoreMove(el, before.tx, before.ty, before.sx, before.sy); },
+      redo: function () { applyStyleAttr(el, after.style); restoreMove(el, after.tx, after.ty, after.sx, after.sy); }
     }, !!opts.merge);
     return true;
   }
@@ -1052,7 +1098,7 @@
     '    <div class="hrow"><span>完成文字编辑</span><span class="keys"><kbd>Esc</kbd></span></div>',
     '    <div class="hrow"><span>拖动移动元素</span><span class="keys">按住元素拖动，不改变原有布局</span></div>',
     '    <div class="hrow"><span>微调位置</span><span class="keys"><kbd>方向键</kbd> 1px　<kbd>Shift</kbd>+<kbd>方向键</kbd> 10px</span></div>',
-    '    <div class="hrow"><span>拖拽调整大小</span><span class="keys">拖选框上的手柄；<kbd>Shift</kbd>+拖手柄等比</span></div>',
+    '    <div class="hrow"><span>拖拽调整大小</span><span class="keys">所有可见元素（含 SVG）；<kbd>Shift</kbd>+拖手柄等比</span></div>',
     '    <div class="hrow"><span>撤销 / 重做</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>Z</kbd>　<kbd>Ctrl</kbd>+<kbd>Y</kbd></span></div>',
     '    <div class="hrow"><span>复制选中元素</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>D</kbd></span></div>',
     '    <div class="hrow"><span>删除选中元素</span><span class="keys"><kbd>Delete</kbd> / <kbd>Backspace</kbd></span></div>',
@@ -1271,7 +1317,7 @@
     if (rafId) { try { W.cancelAnimationFrame(rafId); } catch (e) {} rafId = 0; }
   }
 
-  /* ---------------- 面板同步 ---------------- */
+  /* ---------------- 缩放能力与面板同步 ---------------- */
   function canResizeBox(el, cs) {
     var d = cs.display;
     if (d === 'inline' || d === 'contents' || d === 'none') return false;
@@ -1285,10 +1331,10 @@
     var px = function (v) { var n = parseFloat(v); return isFinite(n) ? n : 0; };
     var cssW = parseFloat(cs.width);
     var cssH = parseFloat(cs.height);
-    if (!isFinite(cssW)) cssW = el.offsetWidth || 0;
-    if (!isFinite(cssH)) cssH = el.offsetHeight || 0;
     var insetW = px(cs.paddingLeft) + px(cs.paddingRight) + px(cs.borderLeftWidth) + px(cs.borderRightWidth);
     var insetH = px(cs.paddingTop) + px(cs.paddingBottom) + px(cs.borderTopWidth) + px(cs.borderBottomWidth);
+    if (!isFinite(cssW)) cssW = Math.max(0, (el.offsetWidth || 0) - insetW);
+    if (!isFinite(cssH)) cssH = Math.max(0, (el.offsetHeight || 0) - insetH);
     var borderBox = cs.boxSizing === 'border-box';
     return {
       cssW: cssW, cssH: cssH,
@@ -1298,16 +1344,118 @@
     };
   }
 
-  /* 只有自身 / 祖先没有旋转、斜切或翻转的元素才显示缩放手柄：
-     此时屏幕上的外接矩形与元素边框盒各边一一对应，锚点补偿可以精确成立。
-     带 rotate / scale 等变换的元素仍可通过宽高输入框调整。 */
-  function canUseResizeHandles(el, cs) {
+  /* 未变换的本地尺寸：HTML 用布局边框盒；SVG 用用户坐标系中的包围盒（getBBox） */
+  function getLocalSize(el, cs) {
+    cs = cs || getComputedStyle(el);
+    if (isSVG(el)) {
+      try {
+        var b = el.getBBox();
+        return { w: Math.max(0, b.width || 0), h: Math.max(0, b.height || 0) };
+      } catch (e) {
+        return { w: 0, h: 0 };
+      }
+    }
+    if (cs.display === 'inline') {
+      return { w: Math.max(0, el.offsetWidth || 0), h: Math.max(0, el.offsetHeight || 0) };
+    }
+    try {
+      var m = getBoxMetrics(el, cs);
+      return { w: m.boxW, h: m.boxH };
+    } catch (e2) {
+      return { w: Math.max(0, el.offsetWidth || 0), h: Math.max(0, el.offsetHeight || 0) };
+    }
+  }
+
+  /* 有效本地尺寸：对行内元素的 offsetWidth 取不到、或 SVG 水平 / 垂直线 bbox 某一轴为 0 时，
+     用屏幕上的框反向推导一个等效本地尺寸，保证缩放系数与面板数值仍可计算。 */
+  function getEffectiveLocal(el, cs, r, pmv) {
+    var ax = screenAxes(el);
+    var sx = (pmv && isFinite(pmv.sx)) ? pmv.sx : 1;
+    var sy = (pmv && isFinite(pmv.sy)) ? pmv.sy : 1;
+    if (isOuterSVG(el)) {
+      /* 最外层 <svg> 本身是一个替换盒：整体尺寸由 CSS 盒 / viewBox 视口决定，而不是内部内容的 getBBox */
+      return {
+        w: Math.max(r.width, 0.5) / Math.max(1e-6, ax.x * sx),
+        h: Math.max(r.height, 0.5) / Math.max(1e-6, ax.y * sy),
+        axes: ax
+      };
+    }
+    var ll = getLocalSize(el, cs);
+    var w = ll.w, h = ll.h;
+    if (!(w > 0.01)) w = Math.max(r.width, 0.5) / Math.max(1e-6, ax.x * sx);
+    if (!(h > 0.01)) h = Math.max(r.height, 0.5) / Math.max(1e-6, ax.y * sy);
+    return { w: w, h: h, axes: ax };
+  }
+
+  function peekMove(el) {
+    var m = moveState.get(el);
+    return {
+      tx: m ? m.tx : 0, ty: m ? m.ty : 0,
+      sx: (m && isFinite(m.sx)) ? m.sx : 1,
+      sy: (m && isFinite(m.sy)) ? m.sy : 1
+    };
+  }
+
+  /* 宽 / 高是否带有正的 CSS transition：有过渡时写入 width / height 会延迟生效，
+     无法即时测量，直接走变换缩放，避免等待动画或产生双重变化 */
+  function hasSizeTransition(cs) {
+    var props = String(cs.transitionProperty || '').split(',');
+    var durs = String(cs.transitionDuration || '').split(',');
+    for (var i = 0; i < props.length; i++) {
+      var p = props[i].trim();
+      var d = durs[i % durs.length] ? durs[i % durs.length].trim() : '0s';
+      var sec = d.indexOf('ms') !== -1 ? parseFloat(d) / 1000 : parseFloat(d);
+      if (!(sec > 0)) continue;
+      if (p === 'all' || p === 'width' || p === 'height') return true;
+    }
+    return false;
+  }
+
+  /* 是否可以用真实 width / height 调整（“布局尺寸”模式）。
+     其余元素（SVG、行内、带旋转 / 翻转 / 自身缩放、有尺寸过渡、以及实测被布局约束的元素）
+     使用变换缩放（“视觉缩放”模式）。 */
+  function canBoxResize(el, cs) {
     if (!el || !el.style || isSVG(el)) return false;
-    if (!canResizeBox(el, cs || getComputedStyle(el))) return false;
-    var m = linearTransform(el);
+    if (scaleOnly.has(el)) return false;
+    cs = cs || getComputedStyle(el);
+    if (!canResizeBox(el, cs)) return false;
+    if (hasSizeTransition(cs)) return false;
+    var m = baseLinear(el);
     var scaleRef = Math.max(1, Math.abs(m.a), Math.abs(m.d));
     if (Math.abs(m.b) > 0.002 * scaleRef || Math.abs(m.c) > 0.002 * scaleRef) return false;
     return m.a > 1e-6 && m.d > 1e-6;
+  }
+
+  function getResizeMode(el, cs) {
+    return canBoxResize(el, cs) ? 'box' : 'scale';
+  }
+
+  /* CSS transform 对“非替换的行内框”不生效。开始视觉缩放前把它临时转为 inline-block，
+     转换会进入样式快照，撤销 / 取消时恢复原来的 display；替换元素（img 等）与 SVG 无需转换。 */
+  function ensureTransformable(el, cs) {
+    if (!el || !el.style || isSVG(el)) return false;
+    if (el.namespaceURI && el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
+    if (REPLACED[el.tagName]) return false;
+    if (cs.display === 'inline') {
+      /* 一旦进入过视觉缩放，后续也固定走缩放模式（即使现在已变成 inline-block） */
+      scaleOnly.add(el);
+      el.style.display = 'inline-block';
+      return true;
+    }
+    return false;
+  }
+
+  /* 给定当前缩放系数，返回某一轴的可用缩放范围：
+     缩放后本地视觉尺寸不小于 RESIZE_MIN；原本就比 RESIZE_MIN 更小的元素不允许缩得比原始更小，但允许放大。 */
+  function scaleLimits(localSize, s0) {
+    if (!(localSize > 0.01)) {
+      return { min: Math.max(1e-4, s0 * 0.01), max: Math.max(s0 * 100, s0 + 1) };
+    }
+    var lo = Math.min(s0, RESIZE_MIN / localSize);
+    var hi = Math.max(s0, RESIZE_MAX / localSize);
+    if (!(lo > 1e-6)) lo = 1e-6;
+    if (hi < lo) hi = lo;
+    return { min: lo, max: hi };
   }
 
   function syncPanel(mode) {
@@ -1320,16 +1468,17 @@
     var r = sel.getBoundingClientRect();
     var svg = isSVG(sel);
     var tag = sel.tagName.toLowerCase();
+    var visible = (r.width > 0 || r.height > 0);
 
     if (live) {
       put($('pX'), Math.round(r.left));
       put($('pY'), Math.round(r.top));
-      if (!svg && sel.style) {
+      if (visible) {
         try {
-          var mLive = getBoxMetrics(sel, cs);
-          var axLive = screenAxes(sel);
-          put($('pW'), Math.round(mLive.boxW * axLive.x));
-          put($('pH'), Math.round(mLive.boxH * axLive.y));
+          var pmvLive = peekMove(sel);
+          var locLive = getEffectiveLocal(sel, cs, r, pmvLive);
+          put($('pW'), Math.round(locLive.w * locLive.axes.x * pmvLive.sx));
+          put($('pH'), Math.round(locLive.h * locLive.axes.y * pmvLive.sy));
         } catch (e) {}
       }
       return;
@@ -1350,21 +1499,24 @@
     var pX = $('pX'), pY = $('pY'), pW = $('pW'), pH = $('pH');
     setInput(pX, Math.round(r.left), active);
     setInput(pY, Math.round(r.top), active);
-    var metrics = null;
-    if (!svg) { try { metrics = getBoxMetrics(sel, cs); } catch (e) { metrics = null; } }
-    var canW = !svg && canResizeBox(sel, cs) && !!metrics;
-    var canHandles = canW && canUseResizeHandles(sel, cs);
+    var pmv = peekMove(sel);
+    var locNow = getEffectiveLocal(sel, cs, r, pmv);
+    var visualW = visible ? locNow.w * axes.x * pmv.sx : 0;
+    var visualH = visible ? locNow.h * axes.y * pmv.sy : 0;
+    var canW = visible;
+    var boxMode = canBoxResize(sel, cs);
+    var canHandles = visible;
     var boxEl = $('box');
     if (boxEl) boxEl.classList.toggle('resizable', canHandles);
-    var whTitle = svg ? 'SVG 图形尺寸受 viewBox 或路径影响，不支持在此直接修改'
-      : (canW ? (canHandles
-        ? '拖动选框上的手柄，或在此输入宽 / 高（屏幕视觉像素，含内边距与边框）'
-        : '在此输入宽 / 高（屏幕视觉像素）；当前元素的变换不支持拖拽手柄，请用数值调整')
-        : '行内元素无法直接设置宽高');
+    var whTitle;
+    if (!visible) whTitle = '当前元素不可见，无法调整大小';
+    else if (svg) whTitle = '拖动选框上的手柄，或在此输入宽 / 高（整体缩放，屏幕视觉像素）';
+    else if (boxMode) whTitle = '拖动选框上的手柄，或在此输入宽 / 高（屏幕视觉像素，含内边距与边框）';
+    else whTitle = '拖动选框上的手柄，或在此输入宽 / 高（整体缩放，屏幕视觉像素）';
     if (pW) { pW.disabled = !canW; pW.title = whTitle; }
     if (pH) { pH.disabled = !canW; pH.title = whTitle; }
-    setInput(pW, metrics ? Math.round(metrics.boxW * axes.x) : Math.round(r.width), active);
-    setInput(pH, metrics ? Math.round(metrics.boxH * axes.y) : Math.round(r.height), active);
+    setInput(pW, Math.round(visualW), active);
+    setInput(pH, Math.round(visualH), active);
 
     /* 字号 */
     var fontOk = !svg || tag === 'text' || tag === 'tspan';
@@ -1460,9 +1612,9 @@
     if (down) { down.disabled = !child; down.title = child ? '选择第一个子元素' : '该元素没有子元素'; }
 
     var hintText;
-    if (svg) hintText = 'SVG：可拖动、改填充或描边；字号与对齐仅对图中文字生效。';
-    else if (canHandles) hintText = '拖选框上的手柄可改大小（按住 Shift 等比）；双击文字可直接修改；方向键微调 1px。';
-    else if (canW) hintText = '可用上方「宽 / 高」调整大小；当前元素的变换不支持拖拽手柄。';
+    if (svg) hintText = 'SVG：可拖动、改填充或描边；拖手柄或输入宽 / 高可整体缩放（Shift 等比）。';
+    else if (visible && boxMode) hintText = '拖选框上的手柄可改大小（按住 Shift 等比）；双击文字可直接修改；方向键微调 1px。';
+    else if (visible) hintText = '拖手柄可整体缩放（Shift 等比），也可输入宽 / 高；双击文字可直接修改。';
     else hintText = '双击文字可直接修改；方向键微调 1px，Shift + 方向键为 10px。';
     put($('pHint'), hintText);
   }
@@ -1497,24 +1649,92 @@
     syncPanel();
   }
 
-  function resizeSel(prop, val) {
-    if (!sel || isSVG(sel)) return;
-    var cs = getComputedStyle(sel);
-    if (!canResizeBox(sel, cs)) return;
-    var m = getBoxMetrics(sel, cs);
-    var axes = screenAxes(sel);
+  /* 记录一次“样式 + 变换状态”的完整变化（宽高、缩放等），用于撤销 / 重做 */
+  function recordStyleMoveChange(el, before, label) {
+    var m = getMove(el);
+    var after = { style: el.getAttribute('style'), tx: m.tx, ty: m.ty, sx: m.sx, sy: m.sy };
+    if ((after.style || '') === (before.style || '')) {
+      if (before.style === null && after.style !== null && after.style === '') el.removeAttribute('style');
+      return false;
+    }
+    pushHistory({
+      label: label || '调整大小',
+      mergeKey: null,
+      session: null,
+      undo: function () { applyStyleAttr(el, before.style); restoreMove(el, before.tx, before.ty, before.sx, before.sy); },
+      redo: function () { applyStyleAttr(el, after.style); restoreMove(el, after.tx, after.ty, after.sx, after.sy); }
+    }, false);
+    return true;
+  }
+
+  /* 视觉缩放方式设置宽 / 高（SVG、行内、旋转 / 翻转、有尺寸过渡或被布局约束的元素）：
+     按目标视觉尺寸与当前视觉尺寸的比例调整 sx / sy，并保持当前外接框左上角不动 */
+  function resizeByScale(el, prop, val, cs) {
+    cs = cs || getComputedStyle(el);
     var isW = prop === 'width';
-    var k = isW ? axes.x : axes.y;
-    if (!(k > 1e-6)) return;
-    /* 面板显示与输入的都是「边框盒的屏幕视觉尺寸」 */
-    var minVisual = Math.max(1, Math.ceil((isW ? m.insetW : m.insetH) * k));
-    val = clamp(Math.round(val), minVisual, RESIZE_MAX);
-    var currentVisual = (isW ? m.boxW : m.boxH) * k;
-    var newCss = (isW ? m.cssW : m.cssH) + (val - currentVisual) / k;
-    newCss = Math.max(0, Math.round(newCss * 100) / 100);
-    var label = isW ? '调整宽度' : '调整高度';
-    mutateStyle(sel, function (s) { s[prop] = fmtNum(newCss) + 'px'; }, label);
+    var pmv = peekMove(el);
+    var before = { style: el.getAttribute('style'), tx: pmv.tx, ty: pmv.ty, sx: pmv.sx, sy: pmv.sy };
+    if (ensureTransformable(el, cs)) cs = getComputedStyle(el);
+    var r0 = el.getBoundingClientRect();
+    var axes = screenAxes(el);
+    var loc = getEffectiveLocal(el, cs, r0, pmv);
+    var target = clamp(Math.round(val), 1, RESIZE_MAX);
+    var curVisual = isW ? (loc.w * axes.x * pmv.sx) : (loc.h * axes.y * pmv.sy);
+    if (!(curVisual > 0.01)) return false;
+    var ratio = target / curVisual;
+    if (!isFinite(ratio) || ratio <= 0) return false;
+    var sx1 = isW ? pmv.sx * ratio : pmv.sx;
+    var sy1 = isW ? pmv.sy : pmv.sy * ratio;
+    writeTransform(el, pmv.tx, pmv.ty, sx1, sy1);
+    var r1 = el.getBoundingClientRect();
+    var dxA = r0.left - r1.left, dyA = r0.top - r1.top;
+    if (Math.abs(dxA) > 1e-4 || Math.abs(dyA) > 1e-4) {
+      var mvNow = getMove(el);
+      var locD = screenDeltaToLocal(el, dxA, dyA);
+      writeMove(el, mvNow.tx + locD.x, mvNow.ty + locD.y);
+    }
+    var changed = recordStyleMoveChange(el, before, isW ? '调整宽度' : '调整高度');
     refreshBox();
+    return changed;
+  }
+
+  function resizeSel(prop, val) {
+    if (!sel || !isFinite(val)) return;
+    var el = sel;
+    var rBase = el.getBoundingClientRect();
+    if (!(rBase.width > 0 || rBase.height > 0)) return; /* 不可见元素没有可调整的大小 */
+    var cs = getComputedStyle(el);
+    var isW = prop === 'width';
+    var label = isW ? '调整宽度' : '调整高度';
+
+    if (getResizeMode(el, cs) === 'box') {
+      var m = getBoxMetrics(el, cs);
+      var axes = screenAxes(el);
+      var k = isW ? axes.x : axes.y;
+      if (!(k > 1e-6)) return;
+      /* 可布局调整：面板显示与输入的是边框盒的屏幕视觉尺寸 */
+      var minVisual = Math.max(1, Math.ceil((isW ? m.insetW : m.insetH) * k));
+      var target = clamp(Math.round(val), minVisual, RESIZE_MAX);
+      var currentVisual = (isW ? m.boxW : m.boxH) * k;
+      var newCss = (isW ? m.cssW : m.cssH) + (target - currentVisual) / k;
+      newCss = Math.max(0, Math.round(newCss * 100) / 100);
+      var before = snapshotMove(el);
+      el.style[prop] = fmtNum(newCss) + 'px';
+      var rNow = el.getBoundingClientRect();
+      var actual = isW ? rNow.width : rNow.height;
+      /* 实测：宽 / 高被 flex / grid / min-max 等约束时，改用整体视觉缩放完成同样目标 */
+      if (Math.abs(actual - target) > Math.max(1.5, target * 0.01)) {
+        applyStyleAttr(el, before.style);
+        restoreMove(el, before.tx, before.ty, before.sx, before.sy);
+        scaleOnly.add(el);
+        resizeByScale(el, prop, val, getComputedStyle(el));
+        return;
+      }
+      recordStyleMoveChange(el, before, label);
+      refreshBox();
+      return;
+    }
+    resizeByScale(el, prop, val, cs);
   }
 
   function resizeFont(val) {
@@ -1861,6 +2081,8 @@
       beforeStyle: t.getAttribute('style'),
       txBefore: m.tx,
       tyBefore: m.ty,
+      sxBefore: m.sx,
+      syBefore: m.sy,
       beforeRootStyle: document.documentElement.getAttribute('style'),
       moved: false
     };
@@ -1891,9 +2113,9 @@
       applyStyleAttr(document.documentElement, d.beforeRootStyle);
       if (cancel) {
         applyStyleAttr(d.el, d.beforeStyle);
-        restoreMove(d.el, d.txBefore, d.tyBefore);
+        restoreMove(d.el, d.txBefore, d.tyBefore, d.sxBefore, d.syBefore);
       } else {
-        commitMove(d.el, { style: d.beforeStyle, tx: d.txBefore, ty: d.tyBefore }, {
+        commitMove(d.el, { style: d.beforeStyle, tx: d.txBefore, ty: d.tyBefore, sx: d.sxBefore, sy: d.syBefore }, {
           label: '拖动元素',
           merge: false,
           session: 'drag-' + (++sessionSeq)
@@ -1939,11 +2161,29 @@
     return { x: xm, y: ym };
   }
 
+  /* 把 resize 初始化为“视觉缩放”模式所需的字段 */
+  function initScaleResize(r, cs) {
+    var el = r.el;
+    var rect = el.getBoundingClientRect();
+    var pmv = peekMove(el);
+    r.mode = 'scale';
+    r.rect0 = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
+    r.axes0 = screenAxes(el);
+    r.sx0 = pmv.sx;
+    r.sy0 = pmv.sy;
+    var loc = getEffectiveLocal(el, cs, rect, pmv);
+    r.localW = loc.w;
+    r.localH = loc.h;
+    r.limX = scaleLimits(r.localW, r.sx0);
+    r.limY = scaleLimits(r.localH, r.sy0);
+  }
+
   function startResize(e, dir) {
     if (!on || !sel || resize) return;
     if (!/^(n|s|e|w|ne|nw|se|sw)$/.test(dir)) return;
     var el = sel;
-    if (!canUseResizeHandles(el, getComputedStyle(el))) return;
+    var rectStart = el.getBoundingClientRect();
+    if (!(rectStart.width > 0 || rectStart.height > 0)) return;
     if (drag) finishDrag(false);
     if (editingText) leaveText();
     /* 若此刻面板里的数字输入框仍有焦点，先让它失焦并提交，再以提交后的尺寸为基准 */
@@ -1951,8 +2191,6 @@
     if (active && typeof active.blur === 'function') { try { active.blur(); } catch (err) {} }
     if (!el.isConnected || el !== sel) return;
     var cs = getComputedStyle(el);
-    var m = getBoxMetrics(el, cs);
-    var r = el.getBoundingClientRect();
     var mv = getMove(el);
     e.preventDefault();
     e.stopPropagation();
@@ -1961,13 +2199,21 @@
       x0: e.clientX, y0: e.clientY,
       beforeStyle: el.getAttribute('style'),
       beforeRootStyle: document.documentElement.getAttribute('style'),
-      tx0: mv.tx, ty0: mv.ty,
-      baseW: m.boxW, baseH: m.boxH,
-      cssW: m.cssW, cssH: m.cssH,
-      rect0: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
-      axes0: screenAxes(el),
+      tx0: mv.tx, ty0: mv.ty, sx0: mv.sx, sy0: mv.sy,
       moved: false
     };
+    if (getResizeMode(el, cs) === 'box') {
+      var m = getBoxMetrics(el, cs);
+      var r = el.getBoundingClientRect();
+      resize.mode = 'box';
+      resize.baseW = m.boxW; resize.baseH = m.boxH;
+      resize.cssW = m.cssW; resize.cssH = m.cssH;
+      resize.rect0 = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      resize.axes0 = screenAxes(el);
+    } else {
+      if (ensureTransformable(el, cs)) cs = getComputedStyle(el);
+      initScaleResize(resize, cs);
+    }
     W.addEventListener('pointermove', onResizeMove, true);
     W.addEventListener('pointerup', onResizeUp, true);
     W.addEventListener('pointercancel', onResizeCancel, true);
@@ -1993,73 +2239,118 @@
     var isCorner = (hasE || hasW) && (hasS || hasN);
     var isEdgeEW = (hasE || hasW) && !isCorner;
     var isEdgeNS = (hasS || hasN) && !isCorner;
-    var dl = screenDeltaToLocal(el, dxs, dys);
-    var W1 = r.baseW, H1 = r.baseH;
-    if (hasE) W1 = r.baseW + dl.x;
-    else if (hasW) W1 = r.baseW - dl.x;
-    if (hasS) H1 = r.baseH + dl.y;
-    else if (hasN) H1 = r.baseH - dl.y;
     var eq = !!e.shiftKey;
-    var wantW = hasE || hasW || (eq && isEdgeNS);
-    var wantH = hasS || hasN || (eq && isEdgeEW);
-    var csNow = getComputedStyle(el);
-    var mNow = getBoxMetrics(el, csNow);
-    var minW = Math.max(RESIZE_MIN, mNow.insetW);
-    var minH = Math.max(RESIZE_MIN, mNow.insetH);
+
+    if (r.mode === 'box') {
+      var dl = screenDeltaToLocal(el, dxs, dys);
+      var W1 = r.baseW, H1 = r.baseH;
+      if (hasE) W1 = r.baseW + dl.x;
+      else if (hasW) W1 = r.baseW - dl.x;
+      if (hasS) H1 = r.baseH + dl.y;
+      else if (hasN) H1 = r.baseH - dl.y;
+      var wantW = hasE || hasW || (eq && isEdgeNS);
+      var wantH = hasS || hasN || (eq && isEdgeEW);
+      var csNow = getComputedStyle(el);
+      var mNow = getBoxMetrics(el, csNow);
+      var minW = Math.max(RESIZE_MIN, mNow.insetW);
+      var minH = Math.max(RESIZE_MIN, mNow.insetH);
+      if (eq) {
+        var sW = W1 / r.baseW, sH = H1 / r.baseH;
+        var s;
+        if (isCorner) s = Math.abs(sW - 1) >= Math.abs(sH - 1) ? sW : sH;
+        else if (isEdgeEW) s = sW;
+        else s = sH;
+        var sMin = Math.max(minW / r.baseW, minH / r.baseH);
+        var sMax = Math.min(RESIZE_MAX / r.baseW, RESIZE_MAX / r.baseH);
+        if (sMax < sMin) sMax = sMin;
+        s = clamp(s, sMin, sMax);
+        W1 = r.baseW * s;
+        H1 = r.baseH * s;
+      } else {
+        W1 = clamp(W1, minW, RESIZE_MAX);
+        H1 = clamp(H1, minH, RESIZE_MAX);
+      }
+      var targetW = wantW ? W1 : r.baseW;
+      var targetH = wantH ? H1 : r.baseH;
+      if (wantW) el.style.width = fmtNum(Math.max(0, r.cssW + (targetW - r.baseW))) + 'px';
+      if (wantH) el.style.height = fmtNum(Math.max(0, r.cssH + (targetH - r.baseH))) + 'px';
+
+      /* 实测并补偿位置：让拖动的对侧边 / 点（或等比时的中心）保持原位 */
+      var now = el.getBoundingClientRect();
+      var am = resizeAnchorModes(dir, eq);
+      var dxA = anchorOf(r.rect0, am.x, 'x') - anchorOf(now, am.x, 'x');
+      var dyA = anchorOf(r.rect0, am.y, 'y') - anchorOf(now, am.y, 'y');
+      if (Math.abs(dxA) > 1e-4 || Math.abs(dyA) > 1e-4) {
+        var mvNow = getMove(el);
+        var loc = screenDeltaToLocal(el, dxA, dyA);
+        writeMove(el, mvNow.tx + loc.x, mvNow.ty + loc.y);
+      }
+
+      /* 布局约束检测：如果宽高没有按预期变化，自动改用视觉缩放并把当前这次拖拽继续下去 */
+      var actual = el.getBoundingClientRect();
+      var blocked = false;
+      if (wantW) {
+        var dw = targetW - r.baseW;
+        if (Math.abs(dw) > 2) {
+          var actualW = (actual.width - r.rect0.width) / (r.axes0.x || 1);
+          if (Math.abs(actualW - dw) > Math.max(1.5, Math.abs(dw) * 0.45)) blocked = true;
+        }
+      }
+      if (!blocked && wantH) {
+        var dh = targetH - r.baseH;
+        if (Math.abs(dh) > 2) {
+          var actualH = (actual.height - r.rect0.height) / (r.axes0.y || 1);
+          if (Math.abs(actualH - dh) > Math.max(1.5, Math.abs(dh) * 0.45)) blocked = true;
+        }
+      }
+      if (!blocked) {
+        refreshBox();
+        syncPanel('live');
+        return;
+      }
+      /* 回退这次未生效的布局写入，切换成整体视觉缩放（本次拖拽按初始状态重新计算） */
+      applyStyleAttr(el, r.beforeStyle);
+      restoreMove(el, r.tx0, r.ty0, r.sx0, r.sy0);
+      scaleOnly.add(el);
+      initScaleResize(r, getComputedStyle(el));
+    }
+
+    /* ------ 视觉缩放模式：SVG、行内元素、带旋转 / 翻转 / 自身缩放的元素、有尺寸过渡或被布局约束的元素 ------ */
+    if (!(r.localW > 0.01) || !(r.localH > 0.01)) { finishResize(true); return; }
+    var dloc = screenDeltaToLocal(el, dxs, dys);
+    var sx1 = r.sx0, sy1 = r.sy0;
+    if (hasE) sx1 = r.sx0 + dloc.x / r.localW;
+    else if (hasW) sx1 = r.sx0 - dloc.x / r.localW;
+    if (hasS) sy1 = r.sy0 + dloc.y / r.localH;
+    else if (hasN) sy1 = r.sy0 - dloc.y / r.localH;
+    var adjustX = hasE || hasW || (eq && isEdgeNS);
+    var adjustY = hasS || hasN || (eq && isEdgeEW);
     if (eq) {
-      var sW = W1 / r.baseW, sH = H1 / r.baseH;
-      var s;
-      if (isCorner) s = Math.abs(sW - 1) >= Math.abs(sH - 1) ? sW : sH;
-      else if (isEdgeEW) s = sW;
-      else s = sH;
-      var sMin = Math.max(minW / r.baseW, minH / r.baseH);
-      var sMax = Math.min(RESIZE_MAX / r.baseW, RESIZE_MAX / r.baseH);
-      if (sMax < sMin) sMax = sMin;
-      s = clamp(s, sMin, sMax);
-      W1 = r.baseW * s;
-      H1 = r.baseH * s;
+      var fW = sx1 / r.sx0, fH = sy1 / r.sy0;
+      var f;
+      if (isCorner) f = Math.abs(fW - 1) >= Math.abs(fH - 1) ? fW : fH;
+      else if (isEdgeEW) f = fW;
+      else f = fH;
+      var fMin = Math.max(r.limX.min / r.sx0, r.limY.min / r.sy0);
+      var fMax = Math.min(r.limX.max / r.sx0, r.limY.max / r.sy0);
+      if (fMax < fMin) fMax = fMin;
+      f = clamp(f, fMin, fMax);
+      sx1 = r.sx0 * f;
+      sy1 = r.sy0 * f;
     } else {
-      W1 = clamp(W1, minW, RESIZE_MAX);
-      H1 = clamp(H1, minH, RESIZE_MAX);
+      sx1 = adjustX ? clamp(sx1, r.limX.min, r.limX.max) : r.sx0;
+      sy1 = adjustY ? clamp(sy1, r.limY.min, r.limY.max) : r.sy0;
     }
-    var targetW = wantW ? W1 : r.baseW;
-    var targetH = wantH ? H1 : r.baseH;
-    if (wantW) el.style.width = fmtNum(Math.max(0, r.cssW + (targetW - r.baseW))) + 'px';
-    if (wantH) el.style.height = fmtNum(Math.max(0, r.cssH + (targetH - r.baseH))) + 'px';
-
-    /* 实测并补偿位置：让拖动的对侧边 / 点（或等比时的中心）保持原位。
-       这样可以覆盖块级向右扩展、居中布局、margin auto、translate(-50%) 等不同定位方式。 */
-    var now = el.getBoundingClientRect();
-    var am = resizeAnchorModes(dir, eq);
-    var dxA = anchorOf(r.rect0, am.x, 'x') - anchorOf(now, am.x, 'x');
-    var dyA = anchorOf(r.rect0, am.y, 'y') - anchorOf(now, am.y, 'y');
-    if (Math.abs(dxA) > 1e-4 || Math.abs(dyA) > 1e-4) {
-      var mvNow = getMove(el);
-      var loc = screenDeltaToLocal(el, dxA, dyA);
-      writeMove(el, mvNow.tx + loc.x, mvNow.ty + loc.y);
-    }
-
-    /* 布局约束检测：样式已改但实际尺寸没有按预期变化时，放弃本次拖拽并提示 */
-    var actual = el.getBoundingClientRect();
-    var blocked = false;
-    if (wantW) {
-      var dw = targetW - r.baseW;
-      if (Math.abs(dw) > 2) {
-        var actualW = (actual.width - r.rect0.width) / (r.axes0.x || 1);
-        if (Math.abs(actualW - dw) > Math.max(1.5, Math.abs(dw) * 0.45)) blocked = true;
-      }
-    }
-    if (!blocked && wantH) {
-      var dh = targetH - r.baseH;
-      if (Math.abs(dh) > 2) {
-        var actualH = (actual.height - r.rect0.height) / (r.axes0.y || 1);
-        if (Math.abs(actualH - dh) > Math.max(1.5, Math.abs(dh) * 0.45)) blocked = true;
-      }
-    }
-    if (blocked) {
-      finishResize(true);
-      toast('该元素的尺寸受布局约束，无法直接拖拽调整（可试试选父级或外层元素）');
-      return;
+    if (!isFinite(sx1) || !isFinite(sy1) || sx1 <= 0 || sy1 <= 0) return;
+    writeTransform(el, r.tx0, r.ty0, sx1, sy1);
+    var nowS = el.getBoundingClientRect();
+    var amS = resizeAnchorModes(dir, eq);
+    var dxS = anchorOf(r.rect0, amS.x, 'x') - anchorOf(nowS, amS.x, 'x');
+    var dyS = anchorOf(r.rect0, amS.y, 'y') - anchorOf(nowS, amS.y, 'y');
+    if (Math.abs(dxS) > 1e-4 || Math.abs(dyS) > 1e-4) {
+      var mvS = getMove(el);
+      var locS = screenDeltaToLocal(el, dxS, dyS);
+      writeMove(el, mvS.tx + locS.x, mvS.ty + locS.y);
     }
     refreshBox();
     syncPanel('live');
@@ -2075,25 +2366,19 @@
     W.removeEventListener('blur', onResizeWinBlur, false);
     var boxEl = $('box');
     if (boxEl) boxEl.classList.remove('resizing');
-    if (!r.moved) return;
+    if (!r.moved) {
+      /* 只是按了下手柄但没有拖动：恢复准备动作（例如行内元素临时转为 inline-block），不留下任何修改 */
+      applyStyleAttr(r.el, r.beforeStyle);
+      restoreMove(r.el, r.tx0, r.ty0, r.sx0, r.sy0);
+      if (r.el.getAttribute('style') === '') r.el.removeAttribute('style');
+      return;
+    }
     applyStyleAttr(document.documentElement, r.beforeRootStyle);
     if (cancel) {
       applyStyleAttr(r.el, r.beforeStyle);
-      restoreMove(r.el, r.tx0, r.ty0);
+      restoreMove(r.el, r.tx0, r.ty0, r.sx0, r.sy0);
     } else {
-      var m = getMove(r.el);
-      var afterStyle = r.el.getAttribute('style');
-      if ((afterStyle || '') !== (r.beforeStyle || '')) {
-        var before = { style: r.beforeStyle, tx: r.tx0, ty: r.ty0 };
-        var after = { style: afterStyle, tx: m.tx, ty: m.ty };
-        pushHistory({
-          label: '拖拽调整大小',
-          mergeKey: null,
-          session: null,
-          undo: function () { applyStyleAttr(r.el, before.style); restoreMove(r.el, before.tx, before.ty); },
-          redo: function () { applyStyleAttr(r.el, after.style); restoreMove(r.el, after.tx, after.ty); }
-        }, false);
-      }
+      recordStyleMoveChange(r.el, { style: r.beforeStyle, tx: r.tx0, ty: r.ty0, sx: r.sx0, sy: r.sy0 }, '拖拽调整大小');
     }
     refreshBox();
     if (sel === r.el) syncPanel(true);
