@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "HTML 页内编辑器",
-  "version": "1.1.0",
-  "description": "在任意网页或本地 HTML 演示文件上直接改文字、拖动元素、调整样式与层级，支持撤销重做、复制、插入图片，并导出为新的 HTML 文件。",
+  "version": "1.2.0",
+  "description": "在任意网页或本地 HTML 演示文件上直接改文字、拖动元素、用选框手柄调整大小、调样式与层级，支持撤销重做、复制、插入图片，并导出为新的 HTML 文件。",
   "minimum_chrome_version": "102",
   "icons": {
     "16": "icons/icon16.png",

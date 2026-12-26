@@ -1,5 +1,5 @@
 /* ============================================================
-   HTML 页内编辑器 · 核心（通用版）v1.1
+   HTML 页内编辑器 · 核心（通用版）v1.2
    用于：浏览器扩展 / 独立编辑器 / 任意页面手动注入
 
    用法：
@@ -24,12 +24,14 @@
   if (window.__HEDIT__) return;
 
   var W = window;
-  var VERSION = '1.1.0';
+  var VERSION = '1.2.0';
   var SVGNS = 'http://www.w3.org/2000/svg';
   var HOST_ID = '__hedit_host';
   var HIST_LIMIT = 100;
   var DRAG_THRESHOLD = 4;
   var MERGE_WINDOW = 900;
+  var RESIZE_MIN = 8;      /* 手柄拖拽的最小布局尺寸（px） */
+  var RESIZE_MAX = 20000;  /* 手柄 / 面板允许的最大尺寸（px） */
 
   var NAME = {
     div: '容器', section: '区块', article: '区块', main: '主区', header: '页头',
@@ -60,7 +62,7 @@
   /* ---------------- 运行状态 ---------------- */
   var on = false;
   var host = null, sh = null;
-  var sel = null, drag = null, editingText = null, editBefore = null;
+  var sel = null, drag = null, resize = null, editingText = null, editBefore = null;
   var trigger = null;
   var helpOpen = false;
   var toastTimer = 0, rafId = 0;
@@ -270,6 +272,18 @@
     return pageScale(el) || 1;
   }
 
+  /* 元素本地 x / y 两个轴各自映射到屏幕的倍率（非等比缩放时宽高分别换算） */
+  function screenAxes(el) {
+    try {
+      var m = linearTransform(el);
+      var sx = Math.sqrt(m.a * m.a + m.b * m.b);
+      var sy = Math.sqrt(m.c * m.c + m.d * m.d);
+      if (sx > 1e-6 && sy > 1e-6) return { x: sx, y: sy };
+    } catch (e) {}
+    var s = pageScale(el) || 1;
+    return { x: s, y: s };
+  }
+
   /* ---------------- 平移（叠加在原有内联 transform 之后） ---------------- */
   function getMove(el) {
     var m = moveState.get(el);
@@ -311,7 +325,7 @@
   }
 
   function applyStyleAttr(el, str) {
-    if (str === null || str === undefined) el.removeAttribute('style');
+    if (str === null || str === undefined || String(str).trim() === '') el.removeAttribute('style');
     else el.setAttribute('style', str);
   }
 
@@ -461,6 +475,7 @@
   function undo() {
     if (!on) return;
     if (drag) finishDrag(false);
+    if (resize) finishResize(false);
     leaveText();
     var rec = hist.undo.pop();
     if (!rec) { updateHistoryButtons(); toast('没有可撤销的操作'); return; }
@@ -475,6 +490,7 @@
   function redo() {
     if (!on) return;
     if (drag) finishDrag(false);
+    if (resize) finishResize(false);
     leaveText();
     var rec = hist.redo.pop();
     if (!rec) { updateHistoryButtons(); toast('没有可重做的操作'); return; }
@@ -570,6 +586,21 @@
     '#box{position:fixed;display:none;z-index:2147483646;pointer-events:none;border:1.5px solid #c4923c;border-radius:1px;',
     '  box-shadow:0 0 0 1px rgba(255,255,255,.62),0 0 0 3px rgba(196,146,60,.16);}',
     '#box.editing{border-style:dashed;border-color:#e0a43a;}',
+    '#box .hedit-handle{position:absolute;display:none;pointer-events:auto;width:11px;height:11px;margin:0;padding:0;',
+    '  background:#fff;border:1.5px solid #c4923c;border-radius:3px;box-shadow:0 1px 3px rgba(60,40,10,.28);',
+    '  transition:background .1s,border-color .1s;}',
+    '#box.resizable:not(.editing) .hedit-handle{display:block;}',
+    '#box:not(.resizing) .hedit-handle:hover{background:#f3c66b;border-color:#a57a2e;}',
+    '#box .hedit-handle[data-h="nw"]{left:-6px;top:-6px;cursor:nwse-resize;}',
+    '#box .hedit-handle[data-h="n"]{left:50%;top:-4px;margin-left:-9px;width:18px;height:7px;border-radius:4px;cursor:ns-resize;}',
+    '#box .hedit-handle[data-h="ne"]{right:-6px;top:-6px;cursor:nesw-resize;}',
+    '#box .hedit-handle[data-h="e"]{right:-4px;top:50%;margin-top:-9px;width:7px;height:18px;border-radius:4px;cursor:ew-resize;}',
+    '#box .hedit-handle[data-h="se"]{right:-6px;bottom:-6px;cursor:nwse-resize;}',
+    '#box .hedit-handle[data-h="s"]{left:50%;bottom:-4px;margin-left:-9px;width:18px;height:7px;border-radius:4px;cursor:ns-resize;}',
+    '#box .hedit-handle[data-h="sw"]{left:-6px;bottom:-6px;cursor:nesw-resize;}',
+    '#box .hedit-handle[data-h="w"]{left:-4px;top:50%;margin-top:-9px;width:7px;height:18px;border-radius:4px;cursor:ew-resize;}',
+    '#box.compact .hedit-handle[data-h="n"],#box.compact .hedit-handle[data-h="s"],#box.compact .hedit-handle[data-h="e"],#box.compact .hedit-handle[data-h="w"]{display:none;}',
+    '#box.resizing{border-color:#e2a93f;}',
 
     /* 右下角入口 */
     '#trig{position:fixed;right:14px;bottom:14px;width:38px;height:38px;border-radius:50%;background:#1a4a78;color:#fff;border:none;',
@@ -670,6 +701,7 @@
     '    <div class="hrow"><span>完成文字编辑</span><span class="keys"><kbd>Esc</kbd></span></div>',
     '    <div class="hrow"><span>拖动移动元素</span><span class="keys">按住元素拖动，不改变原有布局</span></div>',
     '    <div class="hrow"><span>微调位置</span><span class="keys"><kbd>方向键</kbd> 1px　<kbd>Shift</kbd>+<kbd>方向键</kbd> 10px</span></div>',
+    '    <div class="hrow"><span>拖拽调整大小</span><span class="keys">拖选框上的手柄；<kbd>Shift</kbd>+拖手柄等比</span></div>',
     '    <div class="hrow"><span>撤销 / 重做</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>Z</kbd>　<kbd>Ctrl</kbd>+<kbd>Y</kbd></span></div>',
     '    <div class="hrow"><span>复制选中元素</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>D</kbd></span></div>',
     '    <div class="hrow"><span>删除选中元素</span><span class="keys"><kbd>Delete</kbd> / <kbd>Backspace</kbd></span></div>',
@@ -681,7 +713,11 @@
     '</div>',
 
     '<div id="toast" role="status" aria-live="polite"></div>',
-    '<div id="box" aria-hidden="true"></div>'
+    '<div id="box" aria-hidden="true">',
+    '  <i class="hedit-handle" data-h="nw"></i><i class="hedit-handle" data-h="n"></i><i class="hedit-handle" data-h="ne"></i>',
+    '  <i class="hedit-handle" data-h="e"></i><i class="hedit-handle" data-h="se"></i><i class="hedit-handle" data-h="s"></i>',
+    '  <i class="hedit-handle" data-h="sw"></i><i class="hedit-handle" data-h="w"></i>',
+    '</div>'
   ].join('\n');
 
   /* ---------------- 构建界面 ---------------- */
@@ -738,6 +774,18 @@
       mutateStyle(sel, function (s) { s.backgroundColor = 'transparent'; }, '清除背景色');
       syncPanel(true);
     });
+
+    /* 选框上的 8 向缩放手柄 */
+    var handleEls = sh.querySelectorAll('.hedit-handle');
+    for (var hi = 0; hi < handleEls.length; hi++) {
+      (function (h) {
+        h.addEventListener('pointerdown', function (e) {
+          if (!on || !sel || resize) return;
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          startResize(e, h.getAttribute('data-h') || '');
+        });
+      })(handleEls[hi]);
+    }
 
     bindNumber('pX', function (v) { moveAxis('x', Math.round(v)); });
     bindNumber('pY', function (v) { moveAxis('y', Math.round(v)); });
@@ -853,6 +901,8 @@
     if (boxCache.t !== t) { b.style.top = t; boxCache.t = t; }
     if (boxCache.w !== w) { b.style.width = w; boxCache.w = w; }
     if (boxCache.h !== h) { b.style.height = h; boxCache.h = h; }
+    var compact = (r.width < 36 || r.height < 26);
+    if (boxCache.compact !== compact) { b.classList.toggle('compact', compact); boxCache.compact = compact; }
   }
 
   function tick() {
@@ -877,6 +927,38 @@
     return true;
   }
 
+  /* 读取元素的布局宽度 / 高度：css 值、内边距 + 边框、边框盒尺寸。
+     面板与手柄修改的都是「边框盒」尺寸，因此带 padding / border 的按钮等也能所见即所得。 */
+  function getBoxMetrics(el, cs) {
+    cs = cs || getComputedStyle(el);
+    var px = function (v) { var n = parseFloat(v); return isFinite(n) ? n : 0; };
+    var cssW = parseFloat(cs.width);
+    var cssH = parseFloat(cs.height);
+    if (!isFinite(cssW)) cssW = el.offsetWidth || 0;
+    if (!isFinite(cssH)) cssH = el.offsetHeight || 0;
+    var insetW = px(cs.paddingLeft) + px(cs.paddingRight) + px(cs.borderLeftWidth) + px(cs.borderRightWidth);
+    var insetH = px(cs.paddingTop) + px(cs.paddingBottom) + px(cs.borderTopWidth) + px(cs.borderBottomWidth);
+    var borderBox = cs.boxSizing === 'border-box';
+    return {
+      cssW: cssW, cssH: cssH,
+      insetW: insetW, insetH: insetH,
+      boxW: cssW + (borderBox ? 0 : insetW),
+      boxH: cssH + (borderBox ? 0 : insetH)
+    };
+  }
+
+  /* 只有自身 / 祖先没有旋转、斜切或翻转的元素才显示缩放手柄：
+     此时屏幕上的外接矩形与元素边框盒各边一一对应，锚点补偿可以精确成立。
+     带 rotate / scale 等变换的元素仍可通过宽高输入框调整。 */
+  function canUseResizeHandles(el, cs) {
+    if (!el || !el.style || isSVG(el)) return false;
+    if (!canResizeBox(el, cs || getComputedStyle(el))) return false;
+    var m = linearTransform(el);
+    var scaleRef = Math.max(1, Math.abs(m.a), Math.abs(m.d));
+    if (Math.abs(m.b) > 0.002 * scaleRef || Math.abs(m.c) > 0.002 * scaleRef) return false;
+    return m.a > 1e-6 && m.d > 1e-6;
+  }
+
   function syncPanel(mode) {
     if (!sel || !sel.isConnected) return;
     var force = mode === true || mode === 'force';
@@ -891,6 +973,14 @@
     if (live) {
       put($('pX'), Math.round(r.left));
       put($('pY'), Math.round(r.top));
+      if (!svg && sel.style) {
+        try {
+          var mLive = getBoxMetrics(sel, cs);
+          var axLive = screenAxes(sel);
+          put($('pW'), Math.round(mLive.boxW * axLive.x));
+          put($('pH'), Math.round(mLive.boxH * axLive.y));
+        } catch (e) {}
+      }
       return;
     }
 
@@ -905,16 +995,25 @@
 
     /* 位置与尺寸（面板显示屏幕视觉像素；写入时按元素缩放换算） */
     var scale = screenScale(sel) || 1;
+    var axes = screenAxes(sel);
     var pX = $('pX'), pY = $('pY'), pW = $('pW'), pH = $('pH');
     setInput(pX, Math.round(r.left), active);
     setInput(pY, Math.round(r.top), active);
-    var canW = !svg && canResizeBox(sel, cs);
+    var metrics = null;
+    if (!svg) { try { metrics = getBoxMetrics(sel, cs); } catch (e) { metrics = null; } }
+    var canW = !svg && canResizeBox(sel, cs) && !!metrics;
+    var canHandles = canW && canUseResizeHandles(sel, cs);
+    var boxEl = $('box');
+    if (boxEl) boxEl.classList.toggle('resizable', canHandles);
     var whTitle = svg ? 'SVG 图形尺寸受 viewBox 或路径影响，不支持在此直接修改'
-      : (canW ? '拖动右下角或在此输入宽度 / 高度（屏幕视觉像素）' : '行内元素无法直接设置宽高');
+      : (canW ? (canHandles
+        ? '拖动选框上的手柄，或在此输入宽 / 高（屏幕视觉像素，含内边距与边框）'
+        : '在此输入宽 / 高（屏幕视觉像素）；当前元素的变换不支持拖拽手柄，请用数值调整')
+        : '行内元素无法直接设置宽高');
     if (pW) { pW.disabled = !canW; pW.title = whTitle; }
     if (pH) { pH.disabled = !canW; pH.title = whTitle; }
-    setInput(pW, Math.round(r.width), active);
-    setInput(pH, Math.round(r.height), active);
+    setInput(pW, metrics ? Math.round(metrics.boxW * axes.x) : Math.round(r.width), active);
+    setInput(pH, metrics ? Math.round(metrics.boxH * axes.y) : Math.round(r.height), active);
 
     /* 字号 */
     var fontOk = !svg || tag === 'text' || tag === 'tspan';
@@ -1009,9 +1108,12 @@
     var child = sel.firstElementChild;
     if (down) { down.disabled = !child; down.title = child ? '选择第一个子元素' : '该元素没有子元素'; }
 
-    put($('pHint'), svg
-      ? 'SVG：可拖动、改填充或描边；字号与对齐仅对图中文字生效。'
-      : '双击文字可直接修改；方向键微调 1px，Shift + 方向键为 10px。');
+    var hintText;
+    if (svg) hintText = 'SVG：可拖动、改填充或描边；字号与对齐仅对图中文字生效。';
+    else if (canHandles) hintText = '拖选框上的手柄可改大小（按住 Shift 等比）；双击文字可直接修改；方向键微调 1px。';
+    else if (canW) hintText = '可用上方「宽 / 高」调整大小；当前元素的变换不支持拖拽手柄。';
+    else hintText = '双击文字可直接修改；方向键微调 1px，Shift + 方向键为 10px。';
+    put($('pHint'), hintText);
   }
 
   /* ---------------- 面板操作 ---------------- */
@@ -1048,11 +1150,19 @@
     if (!sel || isSVG(sel)) return;
     var cs = getComputedStyle(sel);
     if (!canResizeBox(sel, cs)) return;
-    val = clamp(Math.round(val), 1, 20000);
-    var scale = screenScale(sel) || 1;
-    var local = Math.round((val / scale) * 100) / 100;
-    var label = prop === 'width' ? '调整宽度' : '调整高度';
-    mutateStyle(sel, function (s) { s[prop] = local + 'px'; }, label);
+    var m = getBoxMetrics(sel, cs);
+    var axes = screenAxes(sel);
+    var isW = prop === 'width';
+    var k = isW ? axes.x : axes.y;
+    if (!(k > 1e-6)) return;
+    /* 面板显示与输入的都是「边框盒的屏幕视觉尺寸」 */
+    var minVisual = Math.max(1, Math.ceil((isW ? m.insetW : m.insetH) * k));
+    val = clamp(Math.round(val), minVisual, RESIZE_MAX);
+    var currentVisual = (isW ? m.boxW : m.boxH) * k;
+    var newCss = (isW ? m.cssW : m.cssH) + (val - currentVisual) / k;
+    newCss = Math.max(0, Math.round(newCss * 100) / 100);
+    var label = isW ? '调整宽度' : '调整高度';
+    mutateStyle(sel, function (s) { s[prop] = fmtNum(newCss) + 'px'; }, label);
     refreshBox();
   }
 
@@ -1455,8 +1565,211 @@
     finishDrag(true);
   }
 
+  /* ---------------- 拖拽手柄调整大小 ---------------- */
+  function anchorOf(rect, mode, axis) {
+    if (axis === 'x') {
+      if (mode === 'left') return rect.left;
+      if (mode === 'right') return rect.right;
+      return rect.left + rect.width / 2;
+    }
+    if (mode === 'top') return rect.top;
+    if (mode === 'bottom') return rect.bottom;
+    return rect.top + rect.height / 2;
+  }
+
+  function resizeAnchorModes(dir, shiftEq) {
+    var xm, ym;
+    if (dir.indexOf('e') !== -1) xm = 'left';
+    else if (dir.indexOf('w') !== -1) xm = 'right';
+    else xm = shiftEq ? 'center' : 'left';
+    if (dir.indexOf('s') !== -1) ym = 'top';
+    else if (dir.indexOf('n') !== -1) ym = 'bottom';
+    else ym = shiftEq ? 'center' : 'top';
+    return { x: xm, y: ym };
+  }
+
+  function startResize(e, dir) {
+    if (!on || !sel || resize) return;
+    if (!/^(n|s|e|w|ne|nw|se|sw)$/.test(dir)) return;
+    var el = sel;
+    if (!canUseResizeHandles(el, getComputedStyle(el))) return;
+    if (drag) finishDrag(false);
+    if (editingText) leaveText();
+    /* 若此刻面板里的数字输入框仍有焦点，先让它失焦并提交，再以提交后的尺寸为基准 */
+    var active = activeInRoot();
+    if (active && typeof active.blur === 'function') { try { active.blur(); } catch (err) {} }
+    if (!el.isConnected || el !== sel) return;
+    var cs = getComputedStyle(el);
+    var m = getBoxMetrics(el, cs);
+    var r = el.getBoundingClientRect();
+    var mv = getMove(el);
+    e.preventDefault();
+    e.stopPropagation();
+    resize = {
+      el: el, dir: dir, pointerId: e.pointerId,
+      x0: e.clientX, y0: e.clientY,
+      beforeStyle: el.getAttribute('style'),
+      beforeRootStyle: document.documentElement.getAttribute('style'),
+      tx0: mv.tx, ty0: mv.ty,
+      baseW: m.boxW, baseH: m.boxH,
+      cssW: m.cssW, cssH: m.cssH,
+      rect0: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
+      axes0: screenAxes(el),
+      moved: false
+    };
+    W.addEventListener('pointermove', onResizeMove, true);
+    W.addEventListener('pointerup', onResizeUp, true);
+    W.addEventListener('pointercancel', onResizeCancel, true);
+    W.addEventListener('blur', onResizeWinBlur, false);
+  }
+
+  function onResizeMove(e) {
+    if (!resize || !on) return;
+    if (e.pointerId !== undefined && resize.pointerId !== undefined && e.pointerId !== resize.pointerId) return;
+    var r = resize, el = r.el;
+    if (!el.isConnected || el !== sel) { finishResize(true); return; }
+    var dxs = e.clientX - r.x0, dys = e.clientY - r.y0;
+    if (!r.moved) {
+      if (Math.abs(dxs) < 2 && Math.abs(dys) < 2) return;
+      r.moved = true;
+      document.documentElement.style.userSelect = 'none';
+      var boxEl = $('box');
+      if (boxEl) boxEl.classList.add('resizing');
+    }
+    var dir = r.dir;
+    var hasE = dir.indexOf('e') !== -1, hasW = dir.indexOf('w') !== -1;
+    var hasS = dir.indexOf('s') !== -1, hasN = dir.indexOf('n') !== -1;
+    var isCorner = (hasE || hasW) && (hasS || hasN);
+    var isEdgeEW = (hasE || hasW) && !isCorner;
+    var isEdgeNS = (hasS || hasN) && !isCorner;
+    var dl = screenDeltaToLocal(el, dxs, dys);
+    var W1 = r.baseW, H1 = r.baseH;
+    if (hasE) W1 = r.baseW + dl.x;
+    else if (hasW) W1 = r.baseW - dl.x;
+    if (hasS) H1 = r.baseH + dl.y;
+    else if (hasN) H1 = r.baseH - dl.y;
+    var eq = !!e.shiftKey;
+    var wantW = hasE || hasW || (eq && isEdgeNS);
+    var wantH = hasS || hasN || (eq && isEdgeEW);
+    var csNow = getComputedStyle(el);
+    var mNow = getBoxMetrics(el, csNow);
+    var minW = Math.max(RESIZE_MIN, mNow.insetW);
+    var minH = Math.max(RESIZE_MIN, mNow.insetH);
+    if (eq) {
+      var sW = W1 / r.baseW, sH = H1 / r.baseH;
+      var s;
+      if (isCorner) s = Math.abs(sW - 1) >= Math.abs(sH - 1) ? sW : sH;
+      else if (isEdgeEW) s = sW;
+      else s = sH;
+      var sMin = Math.max(minW / r.baseW, minH / r.baseH);
+      var sMax = Math.min(RESIZE_MAX / r.baseW, RESIZE_MAX / r.baseH);
+      if (sMax < sMin) sMax = sMin;
+      s = clamp(s, sMin, sMax);
+      W1 = r.baseW * s;
+      H1 = r.baseH * s;
+    } else {
+      W1 = clamp(W1, minW, RESIZE_MAX);
+      H1 = clamp(H1, minH, RESIZE_MAX);
+    }
+    var targetW = wantW ? W1 : r.baseW;
+    var targetH = wantH ? H1 : r.baseH;
+    if (wantW) el.style.width = fmtNum(Math.max(0, r.cssW + (targetW - r.baseW))) + 'px';
+    if (wantH) el.style.height = fmtNum(Math.max(0, r.cssH + (targetH - r.baseH))) + 'px';
+
+    /* 实测并补偿位置：让拖动的对侧边 / 点（或等比时的中心）保持原位。
+       这样可以覆盖块级向右扩展、居中布局、margin auto、translate(-50%) 等不同定位方式。 */
+    var now = el.getBoundingClientRect();
+    var am = resizeAnchorModes(dir, eq);
+    var dxA = anchorOf(r.rect0, am.x, 'x') - anchorOf(now, am.x, 'x');
+    var dyA = anchorOf(r.rect0, am.y, 'y') - anchorOf(now, am.y, 'y');
+    if (Math.abs(dxA) > 1e-4 || Math.abs(dyA) > 1e-4) {
+      var mvNow = getMove(el);
+      var loc = screenDeltaToLocal(el, dxA, dyA);
+      writeMove(el, mvNow.tx + loc.x, mvNow.ty + loc.y);
+    }
+
+    /* 布局约束检测：样式已改但实际尺寸没有按预期变化时，放弃本次拖拽并提示 */
+    var actual = el.getBoundingClientRect();
+    var blocked = false;
+    if (wantW) {
+      var dw = targetW - r.baseW;
+      if (Math.abs(dw) > 2) {
+        var actualW = (actual.width - r.rect0.width) / (r.axes0.x || 1);
+        if (Math.abs(actualW - dw) > Math.max(1.5, Math.abs(dw) * 0.45)) blocked = true;
+      }
+    }
+    if (!blocked && wantH) {
+      var dh = targetH - r.baseH;
+      if (Math.abs(dh) > 2) {
+        var actualH = (actual.height - r.rect0.height) / (r.axes0.y || 1);
+        if (Math.abs(actualH - dh) > Math.max(1.5, Math.abs(dh) * 0.45)) blocked = true;
+      }
+    }
+    if (blocked) {
+      finishResize(true);
+      toast('该元素的尺寸受布局约束，无法直接拖拽调整（可试试选父级或外层元素）');
+      return;
+    }
+    refreshBox();
+    syncPanel('live');
+  }
+
+  function finishResize(cancel) {
+    if (!resize) return;
+    var r = resize;
+    resize = null;
+    W.removeEventListener('pointermove', onResizeMove, true);
+    W.removeEventListener('pointerup', onResizeUp, true);
+    W.removeEventListener('pointercancel', onResizeCancel, true);
+    W.removeEventListener('blur', onResizeWinBlur, false);
+    var boxEl = $('box');
+    if (boxEl) boxEl.classList.remove('resizing');
+    if (!r.moved) return;
+    applyStyleAttr(document.documentElement, r.beforeRootStyle);
+    if (cancel) {
+      applyStyleAttr(r.el, r.beforeStyle);
+      restoreMove(r.el, r.tx0, r.ty0);
+    } else {
+      var m = getMove(r.el);
+      var afterStyle = r.el.getAttribute('style');
+      if ((afterStyle || '') !== (r.beforeStyle || '')) {
+        var before = { style: r.beforeStyle, tx: r.tx0, ty: r.ty0 };
+        var after = { style: afterStyle, tx: m.tx, ty: m.ty };
+        pushHistory({
+          label: '拖拽调整大小',
+          mergeKey: null,
+          session: null,
+          undo: function () { applyStyleAttr(r.el, before.style); restoreMove(r.el, before.tx, before.ty); },
+          redo: function () { applyStyleAttr(r.el, after.style); restoreMove(r.el, after.tx, after.ty); }
+        }, false);
+      }
+    }
+    refreshBox();
+    if (sel === r.el) syncPanel(true);
+    /* 某些布局引擎会在 CSSOM 批量写入后再移除属性时留下空 style=""，这里归一化为无属性 */
+    if (r.el.getAttribute('style') === '') r.el.removeAttribute('style');
+    updateHistoryButtons();
+  }
+
+  function onResizeUp(e) {
+    if (!resize || !on) return;
+    if (e && e.pointerId !== undefined && resize.pointerId !== undefined && e.pointerId !== resize.pointerId) return;
+    finishResize(false);
+  }
+
+  function onResizeCancel(e) {
+    if (!resize || !on) return;
+    if (e && e.pointerId !== undefined && resize.pointerId !== undefined && e.pointerId !== resize.pointerId) return;
+    finishResize(true);
+  }
+
+  function onResizeWinBlur() {
+    if (resize) finishResize(false);
+  }
+
   function onWinBlur() {
     if (drag) finishDrag(false);
+    if (resize) finishResize(false);
   }
 
   /* ---------------- 其他事件 ---------------- */
@@ -1581,6 +1894,18 @@
 
   function onKeyDown(e) {
     if (!on) return;
+    if (resize) {
+      /* 正在拖手柄调整大小：Esc 取消并恢复原尺寸，其余按键暂不处理，避免与撤销/移动等冲突 */
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.preventDefault();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        finishResize(true);
+        toast('已取消调整大小');
+      } else if (!inHost(e)) {
+        e.stopImmediatePropagation();
+      }
+      return;
+    }
     var ui = inHost(e);
     var uiTarget = firstTarget(e);
     if (helpOpen) {
@@ -1676,6 +2001,7 @@
   function openHelp() {
     if (!on) return;
     if (drag) finishDrag(false);
+    if (resize) finishResize(false);
     leaveText();
     var h = $('help');
     if (!h) return;
@@ -1725,6 +2051,7 @@
 
   function exportHtml(opts) {
     if (drag) finishDrag(false);
+    if (resize) finishResize(false);
     leaveText();
     var html = currentHtml();
     var autoDownload = !(opts && opts.download === false);
@@ -1750,6 +2077,7 @@
 
   function getHtml() {
     if (drag) finishDrag(false);
+    if (resize) finishResize(false);
     leaveText();
     return currentHtml();
   }
@@ -1796,6 +2124,7 @@
     on = true;
     helpOpen = false;
     drag = null;
+    resize = null;
     editingText = null;
     editBefore = null;
     document.documentElement.setAttribute('data-hedit-on', '1');
@@ -1817,6 +2146,7 @@
   function unmount() {
     if (!on) return;
     if (drag) finishDrag(false);
+    if (resize) finishResize(false);
     on = false;
     closeHelp();
     leaveText();
