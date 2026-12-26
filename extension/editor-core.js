@@ -1,5 +1,5 @@
 /* ============================================================
-   HTML 页内编辑器 · 核心（通用版）v1.3
+   HTML 页内编辑器 · 核心（通用版）v1.4
    用于：浏览器扩展 / 独立编辑器 / 任意页面手动注入
 
    用法：
@@ -24,7 +24,7 @@
   if (window.__HEDIT__) return;
 
   var W = window;
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
   var SVGNS = 'http://www.w3.org/2000/svg';
   var HOST_ID = '__hedit_host';
   var HIST_LIMIT = 100;
@@ -63,6 +63,9 @@
   var on = false;
   var host = null, sh = null;
   var sel = null, drag = null, resize = null, editingText = null, editBefore = null;
+  var picked = [];            /* 当前选中的元素（按加入顺序）；多选时 sel 为最后一个加入的主选元素 */
+  var multiMode = false;      /* 显式“多选”模式：普通点击也切换复选，无需按修饰键 */
+  var pickSig = '';           /* 已渲染的复选清单签名 */
   var trigger = null;
   var helpOpen = false;
   var toastTimer = 0, rafId = 0;
@@ -513,8 +516,19 @@
   }
 
   function afterHistory() {
-    if (sel && !sel.isConnected) select(null);
-    else if (sel) { refreshBox(); syncPanel(true); }
+    if (picked.length) {
+      prunePicked();
+      if (!picked.length) {
+        select(null);
+      } else {
+        var p = $('panel');
+        if (p) p.classList.add('on');
+        refreshMultiBoxes();
+        if (isMulti()) { hideBox(); syncMultiPanel(true); }
+        else { refreshBox(); syncPanel(true); }
+      }
+    } else if (sel && !sel.isConnected) select(null);
+    else if (sel) { refreshBox(); syncPanel(true); refreshMultiBoxes(); }
     updateHistoryButtons();
   }
 
@@ -575,6 +589,7 @@
     '#bar button.primary{background:#fff;color:#164371;border-color:#fff;font-weight:700;padding:0 12px;}',
     '#bar button.primary:not(:disabled):hover{background:#fff5df;border-color:#fff5df;}',
     '#bar button.help{width:26px;padding:0;font-weight:700;}',
+    '#bar button.on{background:#f0c36a;color:#164371;border-color:#f0c36a;font-weight:700;}',
 
     /* 属性面板 */
     '#panel{position:fixed;right:12px;top:48px;width:272px;max-height:calc(100vh - 62px);overflow-y:auto;overscroll-behavior:contain;',
@@ -627,6 +642,23 @@
     '#panel .row2 button{flex:1;padding:6px 0;}',
     '#panel .hint{font-size:11px;line-height:1.65;color:#8a97a8;margin-top:10px;}',
     '#panel[data-kind=svg] .html-only{display:none !important;}',
+    '#panel[data-multi="1"] .single-only{display:none !important;}',
+    '#panel .m-picks,#panel .m-align-sec,#panel .m-align,#panel .m-dist,#panel .m-clear{display:none !important;}',
+    '#panel[data-multi="1"] .m-picks{display:flex !important;}',
+    '#panel[data-multi="1"] .m-align-sec{display:flex !important;}',
+    '#panel[data-multi="1"] .m-align{display:grid !important;}',
+    '#panel[data-multi="1"] .m-dist{display:flex !important;}',
+    '#panel[data-multi="1"] .m-clear{display:block !important;}',
+    '#panel .m-picks{flex-direction:column;gap:3px;max-height:112px;overflow:auto;margin:0 0 9px;padding:5px 7px;border:1px solid #e1e9f2;border-radius:7px;background:#fafcfe;}',
+    '#panel .pickrow{display:flex;align-items:center;gap:6px;min-width:0;padding:2px 0;cursor:pointer;font-size:11.5px;line-height:1.5;color:#33475e;}',
+    '#panel .pickrow input[type=checkbox]{flex:0 0 auto;width:13px;height:13px;margin:0;padding:0;accent-color:#1a4a78;cursor:pointer;}',
+    '#panel .pickname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+    '#panel .alignTools{grid-template-columns:repeat(3,1fr);gap:5px;}',
+    '#panel .alignTools button{padding:6px 0;font-size:11.5px;}',
+    '#panel .distrow{gap:6px;margin-top:6px;}',
+    '#panel .distrow button{flex:1;padding:5px 0;font-size:11.5px;}',
+    '#panel .m-clear{padding:6px 0 !important;}',
+    '#panel input::placeholder{color:#9aa7b7;}',
 
     /* 选中框 */
     '#box{position:fixed;display:none;z-index:2147483646;pointer-events:none;border:1.5px solid #c4923c;border-radius:1px;',
@@ -647,6 +679,12 @@
     '#box .hedit-handle[data-h="w"]{left:-4px;top:50%;margin-top:-9px;width:7px;height:18px;border-radius:4px;cursor:ew-resize;}',
     '#box.compact .hedit-handle[data-h="n"],#box.compact .hedit-handle[data-h="s"],#box.compact .hedit-handle[data-h="e"],#box.compact .hedit-handle[data-h="w"]{display:none;}',
     '#box.resizing{border-color:#e2a93f;}',
+
+    /* 多选轮廓（各元素一个虚线框，主选元素为实线） */
+    '#multiLayer{position:fixed;inset:0;display:none;z-index:2147483646;pointer-events:none;}',
+    '#multiLayer .hedit-mout{position:fixed;display:none;pointer-events:none;border:1.5px dashed #c4923c;border-radius:2px;',
+    '  box-sizing:border-box;background:rgba(240,195,106,.07);box-shadow:0 0 0 1px rgba(255,255,255,.45);}',
+    '#multiLayer .hedit-mout.primary{border-style:solid;box-shadow:0 0 0 1px rgba(255,255,255,.62),0 0 0 3px rgba(196,146,60,.14);}',
 
     /* 右下角入口 */
     '#trig{position:fixed;right:14px;bottom:14px;width:38px;height:38px;border-radius:50%;background:#1a4a78;color:#fff;border:none;',
@@ -697,6 +735,8 @@
     '  <button type="button" id="bAddBox" title="在页面中央添加方框">＋方框</button>',
     '  <button type="button" id="bAddImage" title="插入本地图片（以 Base64 嵌入导出的 HTML）">＋图片</button>',
     '  <span class="sep"></span>',
+    '  <button type="button" id="bMulti" title="多选模式：开启后点击元素即可加选 / 取消（也可按住 Ctrl 或 Shift 点击元素）" aria-pressed="false">多选</button>',
+    '  <span class="sep"></span>',
     '  <button type="button" id="bUndo" title="撤销（Ctrl+Z）" disabled>撤销</button>',
     '  <button type="button" id="bRedo" title="重做（Ctrl+Y）" disabled>重做</button>',
     '  <span class="sep"></span>',
@@ -707,19 +747,34 @@
     '</div>',
 
     '<div id="panel" role="dialog" aria-label="元素属性" data-kind="html">',
-    '  <div class="phead"><span class="ptitle">选 中 元 素</span><span class="pbadge" id="pKind">HTML</span></div>',
+    '  <div class="phead"><span class="ptitle" id="pTitle">选 中 元 素</span><span class="pbadge" id="pKind">HTML</span></div>',
     '  <div id="pType">—</div>',
-    '  <div class="nav"><button type="button" id="pUpLevel">↑ 选父级</button><button type="button" id="pDownLevel">↓ 选子级</button></div>',
+    '  <div class="picks m-picks" id="pPicks" aria-label="已选元素复选列表"></div>',
+    '  <div class="nav single-only"><button type="button" id="pUpLevel">↑ 选父级</button><button type="button" id="pDownLevel">↓ 选子级</button></div>',
 
-    '  <div class="sec">位置与尺寸</div>',
-    '  <div class="grid">',
+    '  <div class="sec m-align-sec">对齐与分布</div>',
+    '  <div class="alignTools m-align" role="group" aria-label="多元素对齐与分布">',
+    '    <button type="button" id="pAlLeft" title="左对齐：所有所选元素左边缘对齐到最左侧">左对齐</button>',
+    '    <button type="button" id="pAlHCenter" title="水平居中：所有所选元素水平中心对齐到选区中心">水平居中</button>',
+    '    <button type="button" id="pAlRight" title="右对齐：所有所选元素右边缘对齐到最右侧">右对齐</button>',
+    '    <button type="button" id="pAlTop" title="顶对齐：所有所选元素顶边对齐到最上方">顶对齐</button>',
+    '    <button type="button" id="pAlVCenter" title="垂直居中：所有所选元素垂直中心对齐到选区中心">垂直居中</button>',
+    '    <button type="button" id="pAlBottom" title="底对齐：所有所选元素底边对齐到最下方">底对齐</button>',
+    '  </div>',
+    '  <div class="distrow m-dist">',
+    '    <button type="button" id="pDistH" title="水平等距：至少 3 个元素，按中心水平均匀分布（两端保持不动）">水平等距</button>',
+    '    <button type="button" id="pDistV" title="垂直等距：至少 3 个元素，按中心垂直均匀分布（两端保持不动）">垂直等距</button>',
+    '  </div>',
+
+    '  <div class="sec single-only">位置与尺寸</div>',
+    '  <div class="grid single-only">',
     '    <div class="field"><span>X</span><input type="number" id="pX" step="1" inputmode="decimal" aria-label="水平位置 X"></div>',
     '    <div class="field"><span>Y</span><input type="number" id="pY" step="1" inputmode="decimal" aria-label="垂直位置 Y"></div>',
     '    <div class="field"><span>宽</span><input type="number" id="pW" step="1" min="1" aria-label="宽度"></div>',
     '    <div class="field"><span>高</span><input type="number" id="pH" step="1" min="1" aria-label="高度"></div>',
     '  </div>',
 
-    '  <div class="sec">文字与外观</div>',
+    '  <div class="sec" id="pFmtSec">文字与外观</div>',
     '  <div class="grid">',
     '    <div class="field"><span>字号</span><input type="number" id="pSize" step="1" min="1" aria-label="字号"></div>',
     '    <div class="field html-only"><span>圆角</span><input type="number" id="pRadius" step="1" min="0" aria-label="圆角"></div>',
@@ -729,11 +784,11 @@
     '  <div class="alignrow"><button type="button" id="pL">左对齐</button><button type="button" id="pC">居中</button><button type="button" id="pR">右对齐</button></div>',
     '  <div class="oprow"><span class="oplabel">透明度</span><input type="range" id="pOp" min="0" max="1" step="0.01" aria-label="透明度"><span class="opval" id="pOpVal">100%</span></div>',
 
-    '  <div class="sec">层叠顺序</div>',
-    '  <div class="stack"><button type="button" id="pTop">置顶</button><button type="button" id="pRaise">上移</button><button type="button" id="pLower">下移</button><button type="button" id="pBottom">置底</button></div>',
+    '  <div class="sec single-only">层叠顺序</div>',
+    '  <div class="stack single-only"><button type="button" id="pTop">置顶</button><button type="button" id="pRaise">上移</button><button type="button" id="pLower">下移</button><button type="button" id="pBottom">置底</button></div>',
 
     '  <div class="sec">操作</div>',
-    '  <div class="row2"><button type="button" id="pDup" title="复制一份并偏移 20px（Ctrl+D）">复制元素</button><button type="button" id="pDel" class="danger" title="删除选中元素（Delete）">删除元素</button></div>',
+    '  <div class="row2"><button type="button" id="pDup" class="single-only" title="复制一份并偏移 20px（Ctrl+D）">复制元素</button><button type="button" id="pDel" class="danger" title="删除选中元素（Delete）">删除元素</button><button type="button" id="pClearPicks" class="m-clear" title="清空所有选中元素并退出多选">清空多选</button></div>',
     '  <div class="hint" id="pHint">双击文字可直接修改；方向键微调 1px，Shift + 方向键为 10px。</div>',
     '</div>',
 
@@ -743,6 +798,11 @@
     '    <div class="hsub">编辑模式会暂时屏蔽页面自身的点击与键盘响应，退出后恢复。</div>',
     '    <div class="hrow"><span>进入 / 退出编辑</span><span class="keys"><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd></span></div>',
     '    <div class="hrow"><span>选中元素</span><span class="keys">单击页面上的元素</span></div>',
+    '    <div class="hrow"><span>复选多个元素</span><span class="keys"><kbd>Ctrl</kbd> / <kbd>Shift</kbd>+点击元素；或开启工具栏「多选」后直接点击加选 / 取消</span></div>',
+    '    <div class="hrow"><span>取消多选</span><span class="keys">点空白处，或按 <kbd>Esc</kbd>（先退出多选，再按一次退出编辑）</span></div>',
+    '    <div class="hrow"><span>多元素对齐 / 分布</span><span class="keys">多选后用面板「对齐与分布」；3 个以上可水平 / 垂直等距</span></div>',
+    '    <div class="hrow"><span>统一调整格式</span><span class="keys">多选后修改字号、圆角、颜色、背景、透明度或文字对齐</span></div>',
+    '    <div class="hrow"><span>批量微调 / 删除</span><span class="keys">方向键整体移动所选元素；<kbd>Delete</kbd> 删除全部所选</span></div>',
     '    <div class="hrow"><span>修改文字</span><span class="keys">双击，或选中后按 <kbd>Enter</kbd> / <kbd>F2</kbd></span></div>',
     '    <div class="hrow"><span>完成文字编辑</span><span class="keys"><kbd>Esc</kbd></span></div>',
     '    <div class="hrow"><span>拖动移动元素</span><span class="keys">按住元素拖动，不改变原有布局</span></div>',
@@ -754,7 +814,7 @@
     '    <div class="hrow"><span>导出修改后的 HTML</span><span class="keys"><kbd>Ctrl</kbd>+<kbd>S</kbd></span></div>',
     '    <div class="hrow"><span>退出编辑模式</span><span class="keys"><kbd>Esc</kbd></span></div>',
     '    <div class="hrow"><span>打开本帮助</span><span class="keys"><kbd>?</kbd> 或点工具栏上的 ?</span></div>',
-    '    <div class="helpfoot">面板里的「选父级 / 选子级」可逐层挑选被包裹的元素；「上移 / 下移」调整的是层叠顺序。修改后可按 Ctrl+Z 撤销。</div>',
+    '    <div class="helpfoot">面板里的「选父级 / 选子级」可逐层挑选被包裹的元素；「上移 / 下移」调整的是层叠顺序。多选时可在列表中勾选 / 取消元素，统一格式、对齐、批量删除各记为一条历史，按 Ctrl+Z 可一次撤销。</div>',
     '  </div>',
     '</div>',
 
@@ -763,7 +823,8 @@
     '  <i class="hedit-handle" data-h="nw"></i><i class="hedit-handle" data-h="n"></i><i class="hedit-handle" data-h="ne"></i>',
     '  <i class="hedit-handle" data-h="e"></i><i class="hedit-handle" data-h="se"></i><i class="hedit-handle" data-h="s"></i>',
     '  <i class="hedit-handle" data-h="sw"></i><i class="hedit-handle" data-h="w"></i>',
-    '</div>'
+    '</div>',
+    '<div id="multiLayer" aria-hidden="true"></div>'
   ].join('\n');
 
   /* ---------------- 构建界面 ---------------- */
@@ -803,11 +864,23 @@
     onUi('bAddBox', 'click', function () { addNew('box'); });
     onUi('bAddImage', 'click', function () { var f = $('imgFile'); if (f) f.click(); });
     onUi('imgFile', 'change', onPickImage);
+    onUi('bMulti', 'click', function () { setMultiMode(!multiMode); });
 
     onUi('pUpLevel', 'click', selectParent);
     onUi('pDownLevel', 'click', selectChild);
     onUi('pDel', 'click', delSel);
     onUi('pDup', 'click', duplicateSel);
+    onUi('pClearPicks', 'click', function () { if (!picked.length) return; select(null); toast('已清空多选'); });
+    var alignBtnDefs = [
+      ['pAlLeft', 'left'], ['pAlHCenter', 'hcenter'], ['pAlRight', 'right'],
+      ['pAlTop', 'top'], ['pAlVCenter', 'vcenter'], ['pAlBottom', 'bottom'],
+      ['pDistH', 'disth'], ['pDistV', 'distv']
+    ];
+    for (var ai = 0; ai < alignBtnDefs.length; ai++) {
+      (function (id, mode) {
+        onUi(id, 'click', function () { if (isMulti()) applyMultiAlign(mode); });
+      })(alignBtnDefs[ai][0], alignBtnDefs[ai][1]);
+    }
     onUi('pTop', 'click', function () { if (sel) stackBy(sel, 'top'); });
     onUi('pRaise', 'click', function () { if (sel) stackBy(sel, 'raise'); });
     onUi('pLower', 'click', function () { if (sel) stackBy(sel, 'lower'); });
@@ -816,7 +889,9 @@
     onUi('pC', 'click', function () { applyAlign('center'); });
     onUi('pR', 'click', function () { applyAlign('right'); });
     onUi('pBgClear', 'click', function () {
-      if (!sel || isSVG(sel)) return;
+      if (!sel) return;
+      if (isMulti()) { applyMultiBgClear(); return; }
+      if (isSVG(sel)) return;
       mutateStyle(sel, function (s) { s.backgroundColor = 'transparent'; }, '清除背景色');
       syncPanel(true);
     });
@@ -846,6 +921,7 @@
         if (!sel) return;
         var v = String(this.value || '');
         if (!/^#[0-9a-f]{6}$/i.test(v)) return;
+        if (isMulti()) { applyMultiColor(v); return; }
         var svg = isSVG(sel);
         var stroke = svg && $('pColorLabel') && $('pColorLabel').textContent === '描边';
         var prop = svg ? (stroke ? 'stroke' : 'fill') : 'color';
@@ -858,9 +934,11 @@
     var pBg = $('pBg');
     if (pBg) {
       pBg.addEventListener('input', function () {
-        if (!sel || isSVG(sel)) return;
+        if (!sel) return;
         var v = String(this.value || '');
         if (!/^#[0-9a-f]{6}$/i.test(v)) return;
+        if (isMulti()) { applyMultiBg(v); return; }
+        if (isSVG(sel)) return;
         mutateStyle(sel, function (s) { s.backgroundColor = v; }, '修改背景色', 'bg:' + uid(sel));
         syncPanel(true);
       });
@@ -874,11 +952,13 @@
         var v = parseFloat(this.value);
         if (!isFinite(v)) return;
         v = clamp(v, 0, 1);
+        if (isMulti()) { applyMultiOpacity(v); return; }
         mutateStyle(sel, function (s) { s.opacity = String(Math.round(v * 100) / 100); }, '调整透明度', 'opacity:' + uid(sel));
         put($('pOpVal'), Math.round(v * 100) + '%');
       });
       pOp.addEventListener('change', sealHistory);
     }
+    syncMultiButton();
   }
 
   /* ---------------- 面板数值输入绑定 ---------------- */
@@ -910,24 +990,144 @@
     });
   }
 
-  /* ---------------- 选中 ---------------- */
-  function select(el) {
-    if (el && (el === document.documentElement || el === document.body || el === host)) el = null;
-    if (el && el.nodeType !== 1) el = null;
-    if (sel === el) {
-      if (el) { refreshBox(); syncPanel(); }
+  /* ---------------- 选中（单选 / 多选复选） ---------------- */
+  function isMulti() { return picked.length > 1; }
+
+  function validPick(el) {
+    return !!el && el.nodeType === 1 && el !== document.body && el !== document.documentElement && el !== host && el.isConnected;
+  }
+
+  function prunePicked() {
+    var arr = [];
+    for (var i = 0; i < picked.length; i++) {
+      var el = picked[i];
+      if (validPick(el) && arr.indexOf(el) === -1) arr.push(el);
+    }
+    picked = arr;
+    sel = picked.length ? picked[picked.length - 1] : null;
+    return picked;
+  }
+
+  function syncMultiButton() {
+    var b = $('bMulti');
+    if (!b) return;
+    b.classList.toggle('on', multiMode);
+    b.setAttribute('aria-pressed', multiMode ? 'true' : 'false');
+    b.title = multiMode
+      ? '多选模式已开启：点击页面元素加选 / 取消，再点一次结束多选模式'
+      : '多选模式：开启后点击元素即可加选 / 取消（也可按住 Ctrl 或 Shift 点击元素）';
+  }
+
+  /* 多选时每个选中元素一个虚线轮廓（主选元素为实线），不拦截鼠标事件 */
+  function refreshMultiBoxes() {
+    var layer = $('multiLayer');
+    if (!layer) return;
+    if (!isMulti()) {
+      if (layer.style.display !== 'none') layer.style.display = 'none';
       return;
     }
-    sel = el;
+    while (layer.children.length < picked.length) {
+      var d = document.createElement('div');
+      d.className = 'hedit-mout';
+      layer.appendChild(d);
+    }
+    while (layer.children.length > picked.length) layer.removeChild(layer.lastChild);
+    for (var i = 0; i < picked.length; i++) {
+      var el = picked[i], node = layer.children[i];
+      var r = el.getBoundingClientRect();
+      var show = el.isConnected && (r.width > 0 || r.height > 0);
+      node.className = 'hedit-mout' + (i === picked.length - 1 ? ' primary' : '');
+      if (!show) { node.style.display = 'none'; continue; }
+      node.style.display = 'block';
+      node.style.left = r.left + 'px';
+      node.style.top = r.top + 'px';
+      node.style.width = Math.max(r.width, 2) + 'px';
+      node.style.height = Math.max(r.height, 2) + 'px';
+      node.title = describe(el);
+    }
+    if (layer.style.display !== 'block') layer.style.display = 'block';
+  }
+
+  function applySelectionUI(force) {
     var p = $('panel');
-    if (!el) {
+    prunePicked();
+    syncMultiButton();
+    if (!picked.length) {
       if (p) p.classList.remove('on');
       hideBox();
+      refreshMultiBoxes();
       return;
     }
     if (p) p.classList.add('on');
-    refreshBox();
-    syncPanel(true);
+    if (isMulti()) {
+      hideBox();
+      refreshMultiBoxes();
+      syncMultiPanel(true);
+    } else {
+      refreshMultiBoxes();
+      refreshBox();
+      syncPanel(force === false ? undefined : true);
+    }
+  }
+
+  function select(el) {
+    if (el && (el === document.documentElement || el === document.body || el === host || el.nodeType !== 1)) el = null;
+    var wasMultiMode = multiMode;
+    var sameSingle = !!el && sel === el && picked.length === 1 && picked[0] === el && !wasMultiMode;
+    multiMode = false;
+    if (sameSingle) { syncMultiButton(); refreshBox(); syncPanel(); return; }
+    if (!el) {
+      picked = [];
+      sel = null;
+      var p = $('panel');
+      if (p) p.classList.remove('on');
+      hideBox();
+      refreshMultiBoxes();
+      syncMultiButton();
+      return;
+    }
+    picked = [el];
+    sel = el;
+    var p2 = $('panel');
+    if (p2) p2.classList.add('on');
+    applySelectionUI(true);
+  }
+
+  /* 复选切换：Ctrl / Shift + 点击，或“多选”模式下的普通点击。
+     与已有选中元素有父子关系的元素会先被移除，保持选中集合互不嵌套。 */
+  function toggleMultiPick(t) {
+    if (!validPick(t)) return;
+    var ae = activeInRoot();
+    if (ae && typeof ae.blur === 'function') { try { ae.blur(); } catch (err) {} }
+    leaveText();
+    var existed = picked.indexOf(t) !== -1;
+    var arr = [];
+    for (var i = 0; i < picked.length; i++) {
+      var x = picked[i];
+      if (x === t || !validPick(x)) continue;
+      if (x.contains(t) || t.contains(x)) continue;
+      arr.push(x);
+    }
+    if (!existed) arr.push(t);
+    picked = arr;
+    sel = picked.length ? picked[picked.length - 1] : null;
+    applySelectionUI(true);
+  }
+
+  function removePickedAt(index) {
+    if (index < 0 || index >= picked.length) return;
+    picked.splice(index, 1);
+    sel = picked.length ? picked[picked.length - 1] : null;
+    applySelectionUI(true);
+  }
+
+  function setMultiMode(v) {
+    v = !!v;
+    if (multiMode === v) return;
+    multiMode = v;
+    syncMultiButton();
+    if (v) toast('多选模式已开启：点击页面元素加选 / 取消，再点「多选」结束');
+    else toast(isMulti() ? ('已结束多选模式，保留 ' + picked.length + ' 个元素的选择') : '已退出多选模式');
   }
 
   function hideBox() {
@@ -938,6 +1138,7 @@
   function refreshBox() {
     var b = $('box');
     if (!b) return;
+    if (isMulti()) { hideBox(); return; }
     if (!sel || !sel.isConnected) { hideBox(); return; }
     var r = sel.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) { hideBox(); return; }
@@ -955,6 +1156,7 @@
     rafId = 0;
     if (!on) return;
     if (sel) refreshBox();
+    refreshMultiBoxes();
     rafId = W.requestAnimationFrame(tick);
   }
 
@@ -1109,6 +1311,7 @@
 
   function syncPanel(mode) {
     if (!sel || !sel.isConnected) return;
+    if (isMulti()) { syncMultiPanel(mode); return; }
     var force = mode === true || mode === 'force';
     var live = mode === 'live';
     var p = $('panel');
@@ -1141,6 +1344,14 @@
     if (pType) { if (pType.textContent !== desc) pType.textContent = desc; pType.title = desc; }
     p.setAttribute('data-kind', svg ? 'svg' : 'html');
     put($('pKind'), svg ? 'SVG' : 'HTML');
+    p.setAttribute('data-multi', '0');
+    put($('pTitle'), '选 中 元 素');
+    put($('pFmtSec'), '文字与外观');
+    var pDelBtn = $('pDel');
+    if (pDelBtn) { pDelBtn.textContent = '删除元素'; pDelBtn.title = '删除选中元素（Delete）'; }
+    var picksBox = $('pPicks');
+    if (picksBox && picksBox.children.length) picksBox.innerHTML = '';
+    pickSig = '';
 
     /* 位置与尺寸（面板显示屏幕视觉像素；写入时按元素缩放换算） */
     var scale = screenScale(sel) || 1;
@@ -1173,6 +1384,7 @@
     if (pSize) {
       pSize.disabled = !fontOk;
       pSize.title = fontOk ? '字号（屏幕视觉像素）' : '该 SVG 图形不支持调整字号';
+      pSize.placeholder = '';
       setInput(pSize, Math.round((parseFloat(cs.fontSize) || 0) * scale), active);
     }
 
@@ -1181,6 +1393,7 @@
     if (pRadius) {
       var rad = parseFloat(cs.borderTopLeftRadius);
       if (!isFinite(rad)) rad = 0;
+      pRadius.placeholder = '';
       setInput(pRadius, Math.round(rad * scale), active);
     }
 
@@ -1266,6 +1479,522 @@
     else if (visible) hintText = '拖手柄可整体缩放（Shift 等比），也可输入宽 / 高；双击文字可直接修改。';
     else hintText = '双击文字可直接修改；方向键微调 1px，Shift + 方向键为 10px。';
     put($('pHint'), hintText);
+  }
+
+  /* ---------------- 多选面板与批量格式 / 对齐 ---------------- */
+  var ALIGN_BTN_DEFS = [
+    ['pAlLeft', 'left'], ['pAlHCenter', 'hcenter'], ['pAlRight', 'right'],
+    ['pAlTop', 'top'], ['pAlVCenter', 'vcenter'], ['pAlBottom', 'bottom'],
+    ['pDistH', 'disth'], ['pDistV', 'distv']
+  ];
+  var ALIGN_LABELS = {
+    left: '左对齐', hcenter: '水平居中', right: '右对齐',
+    top: '顶对齐', vcenter: '垂直居中', bottom: '底对齐',
+    disth: '水平等距分布', distv: '垂直等距分布'
+  };
+  var ALIGN_TITLES = {
+    left: '左对齐：所有所选元素的左边缘对齐到最左侧',
+    hcenter: '水平居中：所有所选元素的水平中心对齐到选区中心',
+    right: '右对齐：所有所选元素的右边缘对齐到最右侧',
+    top: '顶对齐：所有所选元素的顶边对齐到最上方',
+    vcenter: '垂直居中：所有所选元素的垂直中心对齐到选区中心',
+    bottom: '底对齐：所有所选元素的底边对齐到最下方',
+    disth: '水平等距：至少 3 个元素，按中心水平均匀分布（两端保持不动）',
+    distv: '垂直等距：至少 3 个元素，按中心垂直均匀分布（两端保持不动）'
+  };
+
+  /* 读取 SVG 图形可改的“主色”属性：纯描边改描边，否则改填充；渐变 / 无填充不可直接改 */
+  function svgMainColorInfo(el, cs) {
+    cs = cs || getComputedStyle(el);
+    var strokeOnly = (cs.fill === 'none' && cs.stroke !== 'none' && !/^url\(/i.test(cs.stroke || ''));
+    var fillIsUrl = /^url\(/i.test(cs.fill || '');
+    var useStroke = strokeOnly || (fillIsUrl && cs.stroke !== 'none' && !/^url\(/i.test(cs.stroke || ''));
+    var cur = useStroke ? cs.stroke : cs.fill;
+    return {
+      prop: useStroke ? 'stroke' : 'fill',
+      color: cur,
+      unavailable: cur === 'none' || /^url\(/i.test(cur || '')
+    };
+  }
+
+  function getColorTarget(el) {
+    var cs = getComputedStyle(el);
+    if (isSVG(el)) {
+      var info = svgMainColorInfo(el, cs);
+      return { prop: info.prop, hex: info.unavailable ? '#000000' : pickerHex(info.color), unavailable: info.unavailable };
+    }
+    return { prop: 'color', hex: pickerHex(cs.color), unavailable: false };
+  }
+
+  function commonValue(arr) {
+    if (!arr.length) return null;
+    for (var i = 1; i < arr.length; i++) if (arr[i] !== arr[0]) return null;
+    return arr[0];
+  }
+
+  function setCommonNumberInput(input, values, enabled, active) {
+    if (!input) return;
+    input.placeholder = '混合';
+    if (input === active) return;
+    var common = null;
+    if (enabled && values.length) {
+      common = values[0];
+      for (var i = 1; i < values.length; i++) if (values[i] !== common) { common = null; break; }
+    }
+    var v = (enabled && common !== null) ? String(common) : '';
+    if (input.value !== v) input.value = v;
+  }
+
+  function renderPickList() {
+    var box = $('pPicks');
+    if (!box) return;
+    var sig = picked.map(function (el) { return uid(el) + ':' + describe(el); }).join('|');
+    if (pickSig === sig && box.children.length === picked.length) return;
+    pickSig = sig;
+    box.innerHTML = '';
+    for (var i = 0; i < picked.length; i++) {
+      (function (idx) {
+        var el = picked[idx];
+        var row = document.createElement('label');
+        row.className = 'pickrow';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = true;
+        cb.setAttribute('data-pick-index', String(idx));
+        cb.setAttribute('aria-label', '已选中：' + describe(el) + '，取消勾选可从多选中移除');
+        cb.addEventListener('change', function () { if (!this.checked) removePickedAt(idx); });
+        var txt = document.createElement('span');
+        txt.className = 'pickname';
+        txt.textContent = describe(el);
+        txt.title = describe(el);
+        row.appendChild(cb);
+        row.appendChild(txt);
+        box.appendChild(row);
+      })(i);
+    }
+  }
+
+  /* 计算一组元素的屏幕外接矩形对齐 / 分布方案（不修改 DOM） */
+  function multiAlignPlan(mode) {
+    var els = [], rs = [];
+    for (var i = 0; i < picked.length; i++) {
+      var el = picked[i];
+      if (!el || !el.isConnected) continue;
+      var r = el.getBoundingClientRect();
+      if (!(r.width > 0 || r.height > 0)) continue;
+      els.push(el);
+      rs.push(r);
+    }
+    var plan = [];
+    if (els.length < 2) return plan;
+    if (mode === 'disth' || mode === 'distv') {
+      if (els.length < 3) return plan;
+      var centers = [];
+      for (i = 0; i < els.length; i++) centers.push(mode === 'disth' ? rs[i].left + rs[i].width / 2 : rs[i].top + rs[i].height / 2);
+      var order = [];
+      for (i = 0; i < els.length; i++) order.push(i);
+      order.sort(function (a, b) { return centers[a] - centers[b]; });
+      var first = centers[order[0]], last = centers[order[order.length - 1]];
+      if (!(last - first > 0.5)) return plan;
+      var step = (last - first) / (order.length - 1);
+      for (var j = 1; j < order.length - 1; j++) {
+        var idx = order[j];
+        var dd = first + step * j - centers[idx];
+        if (Math.abs(dd) > 0.05) plan.push(mode === 'disth' ? { el: els[idx], dx: dd, dy: 0 } : { el: els[idx], dx: 0, dy: dd });
+      }
+      return plan;
+    }
+    var L = Infinity, R = -Infinity, T = Infinity, B = -Infinity;
+    for (i = 0; i < rs.length; i++) {
+      var q = rs[i];
+      if (q.left < L) L = q.left;
+      if (q.right > R) R = q.right;
+      if (q.top < T) T = q.top;
+      if (q.bottom > B) B = q.bottom;
+    }
+    for (i = 0; i < els.length; i++) {
+      q = rs[i];
+      var dx = 0, dy = 0;
+      if (mode === 'left') dx = L - q.left;
+      else if (mode === 'right') dx = R - q.right;
+      else if (mode === 'hcenter') dx = (L + R) / 2 - (q.left + q.right) / 2;
+      else if (mode === 'top') dy = T - q.top;
+      else if (mode === 'bottom') dy = B - q.bottom;
+      else if (mode === 'vcenter') dy = (T + B) / 2 - (q.top + q.bottom) / 2;
+      if (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05) plan.push({ el: els[i], dx: dx, dy: dy });
+    }
+    return plan;
+  }
+
+  function snapshotPickedOriginals() {
+    var arr = [];
+    for (var i = 0; i < picked.length; i++) {
+      var el = picked[i];
+      if (!validPick(el)) continue;
+      var o = snapshotMove(el);
+      o.el = el;
+      arr.push(o);
+    }
+    return arr;
+  }
+
+  /* 对齐 / 微调前把非替换的行内 HTML 元素临时转为 inline-block（transform 才能生效）；
+     转换包含在原子的历史快照中，撤销 / 取消会还原 */
+  function convertInlinePicks() {
+    for (var i = 0; i < picked.length; i++) {
+      var el = picked[i];
+      if (!validPick(el) || isSVG(el)) continue;
+      try { ensureTransformable(el, getComputedStyle(el)); } catch (e) {}
+    }
+  }
+
+  function applyMovePlan(plan) {
+    for (var i = 0; i < plan.length; i++) {
+      var mv = plan[i];
+      if (!mv.el.isConnected) continue;
+      var d = screenDeltaToLocal(mv.el, mv.dx, mv.dy);
+      var m = getMove(mv.el);
+      writeMove(mv.el, m.tx + d.x, m.ty + d.y);
+    }
+  }
+
+  function restoreSnapshots(list) {
+    for (var i = 0; i < list.length; i++) {
+      var o = list[i];
+      if (!o || !o.el) continue;
+      applyStyleAttr(o.el, o.style);
+      restoreMove(o.el, o.tx, o.ty, o.sx, o.sy);
+    }
+  }
+
+  /* 把批量移动 / 转换前后的快照写入一条历史（可合并），返回是否有变化 */
+  function commitSnapshots(originals, label, mergeKey) {
+    var changes = [];
+    for (var i = 0; i < originals.length; i++) {
+      var o = originals[i];
+      if (!o || !o.el) continue;
+      var m = getMove(o.el);
+      var after = { style: o.el.getAttribute('style'), tx: m.tx, ty: m.ty, sx: m.sx, sy: m.sy };
+      if ((after.style || '') !== (o.style || '')) changes.push({ el: o.el, before: o, after: after });
+    }
+    if (!changes.length) return false;
+    pushHistory({
+      label: label || '批量操作',
+      mergeKey: mergeKey || null,
+      session: null,
+      undo: function () {
+        for (var k = 0; k < changes.length; k++) {
+          var c = changes[k];
+          applyStyleAttr(c.el, c.before.style);
+          restoreMove(c.el, c.before.tx, c.before.ty, c.before.sx, c.before.sy);
+        }
+      },
+      redo: function () {
+        for (var k = 0; k < changes.length; k++) {
+          var c = changes[k];
+          applyStyleAttr(c.el, c.after.style);
+          restoreMove(c.el, c.after.tx, c.after.ty, c.after.sx, c.after.sy);
+        }
+      }
+    }, !!mergeKey);
+    return true;
+  }
+
+  /* 多元素对齐 / 均分：全部只做平移（transform），不改变原有布局与层级 */
+  function applyMultiAlign(mode) {
+    if (!isMulti()) return;
+    var label = ALIGN_LABELS[mode] || '对齐';
+    var isDist = mode === 'disth' || mode === 'distv';
+    var originals = snapshotPickedOriginals();
+    convertInlinePicks();
+    var plan = multiAlignPlan(mode);
+    if (!plan.length) {
+      restoreSnapshots(originals);
+      refreshMultiBoxes();
+      syncMultiPanel(true);
+      toast(isDist ? '所选元素已按中心均匀分布，无需调整' : '所选元素已经对齐，无需调整');
+      return;
+    }
+    applyMovePlan(plan);
+    var changed = commitSnapshots(originals, (isDist ? '分布：' : '对齐：') + label, null);
+    refreshMultiBoxes();
+    syncMultiPanel(true);
+    if (changed) toast((isDist ? '已等距分布 ' : '已对齐 ') + plan.length + ' 个元素：' + label);
+  }
+
+  function nudgeMulti(sxStep, syStep, label) {
+    if (!isMulti()) return;
+    var originals = snapshotPickedOriginals();
+    convertInlinePicks();
+    for (var i = 0; i < originals.length; i++) {
+      var o = originals[i];
+      if (!o.el.isConnected) continue;
+      var d = screenDeltaToLocal(o.el, sxStep, syStep);
+      var m = getMove(o.el);
+      writeMove(o.el, m.tx + d.x, m.ty + d.y);
+    }
+    commitSnapshots(originals, label || '微调位置', 'multinudge');
+    refreshMultiBoxes();
+    syncMultiPanel();
+  }
+
+  /* 通用批量样式修改：返回实际变化的元素个数；mergeKey 让连续取色 / 拖动滑块合并为一条历史 */
+  function mutateMulti(fn, label, mergeKey) {
+    var changes = [];
+    for (var i = 0; i < picked.length; i++) {
+      var el = picked[i];
+      if (!el || !el.style || !el.isConnected) continue;
+      var before = el.getAttribute('style');
+      fn(el.style, el);
+      var after = el.getAttribute('style');
+      if ((before || '') !== (after || '')) changes.push({ el: el, before: before, after: after });
+    }
+    if (!changes.length) return 0;
+    pushHistory({
+      label: label || '批量修改',
+      mergeKey: mergeKey || null,
+      session: null,
+      undo: function () { for (var k = 0; k < changes.length; k++) applyStyleAttr(changes[k].el, changes[k].before); },
+      redo: function () { for (var k = 0; k < changes.length; k++) applyStyleAttr(changes[k].el, changes[k].after); }
+    }, !!mergeKey);
+    refreshMultiBoxes();
+    return changes.length;
+  }
+
+  /* 统一字号 / 圆角 / 文字对齐：只作用于支持该属性的元素，其余自动跳过 */
+  function applyMultiFormat(kind, val) {
+    var applicable = 0;
+    var labels = { font: '统一字号', radius: '统一圆角', align: '统一文字对齐' };
+    var changed = mutateMulti(function (s, el) {
+      var svg = isSVG(el);
+      var tag = el.tagName.toLowerCase();
+      if (kind === 'font') {
+        if (svg && tag !== 'text' && tag !== 'tspan') return;
+        applicable++;
+        var k = screenScale(el) || 1;
+        s.fontSize = Math.round((val / k) * 100) / 100 + 'px';
+      } else if (kind === 'radius') {
+        if (svg) return;
+        applicable++;
+        var kr = screenScale(el) || 1;
+        s.borderRadius = Math.round((val / kr) * 100) / 100 + 'px';
+      } else if (kind === 'align') {
+        if (svg) {
+          if (tag !== 'text' && tag !== 'tspan') return;
+          applicable++;
+          s.setProperty('text-anchor', val === 'left' ? 'start' : (val === 'center' ? 'middle' : 'end'));
+        } else {
+          applicable++;
+          s.textAlign = val;
+        }
+      }
+    }, labels[kind] || '统一格式', null);
+    return { applicable: applicable, changed: changed };
+  }
+
+  function applyMultiColor(hex) {
+    if (!/^#[0-9a-f]{6}$/i.test(hex || '')) return;
+    mutateMulti(function (s, el) {
+      if (isSVG(el)) {
+        var info = svgMainColorInfo(el);
+        if (info.unavailable) return;
+        s.setProperty(info.prop, hex);
+      } else {
+        s.color = hex;
+      }
+    }, '统一文字 / 填充颜色', 'multicolor');
+    syncMultiPanel();
+  }
+
+  function applyMultiBg(hex) {
+    if (!/^#[0-9a-f]{6}$/i.test(hex || '')) return;
+    mutateMulti(function (s, el) {
+      if (isSVG(el)) return;
+      s.backgroundColor = hex;
+    }, '统一背景色', 'multibg');
+    syncMultiPanel();
+  }
+
+  function applyMultiBgClear() {
+    var n = mutateMulti(function (s, el) {
+      if (isSVG(el)) return;
+      s.backgroundColor = 'transparent';
+    }, '清除所选背景色', null);
+    syncMultiPanel(true);
+    if (n) toast('已清除 ' + n + ' 个元素的背景色');
+    else toast('所选元素均不支持背景色（仅 HTML 元素可设置背景）');
+  }
+
+  function applyMultiOpacity(v) {
+    v = clamp(v, 0, 1);
+    var val = String(Math.round(v * 100) / 100);
+    mutateMulti(function (s, el) { s.opacity = val; }, '统一透明度', 'multiOpacity');
+    syncMultiPanel();
+  }
+
+  function syncMultiPanel(mode) {
+    if (!isMulti()) return;
+    if (mode === 'live') return;
+    var force = mode === true || mode === 'force';
+    var p = $('panel');
+    if (!p) return;
+    var active = force ? null : activeInRoot();
+    p.setAttribute('data-kind', 'multi');
+    p.setAttribute('data-multi', '1');
+    put($('pTitle'), '已 选 多 项');
+    put($('pKind'), '多选');
+    put($('pType'), '已选 ' + picked.length + ' 个元素 · 可统一调整格式、对齐或批量操作');
+    var pType = $('pType');
+    if (pType) pType.title = picked.map(function (x) { return describe(x); }).join('、');
+    put($('pFmtSec'), '统一调整格式');
+    renderPickList();
+
+    var hasHTML = false, hasSVG = false, hasTextSVG = false;
+    var i, el, svg, tag;
+    for (i = 0; i < picked.length; i++) {
+      el = picked[i];
+      svg = isSVG(el);
+      tag = el.tagName.toLowerCase();
+      if (svg) { hasSVG = true; if (tag === 'text' || tag === 'tspan') hasTextSVG = true; }
+      else hasHTML = true;
+    }
+
+    /* 对齐 / 分布按钮：无需变更或所选数量不足时禁用 */
+    for (i = 0; i < ALIGN_BTN_DEFS.length; i++) {
+      var def = ALIGN_BTN_DEFS[i];
+      var ab = $(def[0]);
+      if (!ab) continue;
+      var plan = multiAlignPlan(def[1]);
+      ab.disabled = plan.length === 0;
+      ab.title = ALIGN_TITLES[def[1]] + (plan.length === 0 ? '（已满足，或所选元素不足）' : '');
+    }
+
+    /* 字号（HTML + 图中文字） */
+    var sizeOk = hasHTML || hasTextSVG;
+    var pSize = $('pSize');
+    if (pSize) {
+      var fs = [];
+      for (i = 0; i < picked.length; i++) {
+        el = picked[i];
+        svg = isSVG(el);
+        tag = el.tagName.toLowerCase();
+        if (svg && tag !== 'text' && tag !== 'tspan') continue;
+        fs.push(Math.round((parseFloat(getComputedStyle(el).fontSize) || 0) * (screenScale(el) || 1)));
+      }
+      setCommonNumberInput(pSize, fs, sizeOk, active);
+      pSize.disabled = !sizeOk;
+      pSize.title = sizeOk ? '统一字号（基础视觉像素；应用到 HTML 与图中文字，其余 SVG 图形自动跳过）' : '所选元素都不支持调整字号（SVG 非文字图形除外）';
+    }
+
+    /* 圆角（仅 HTML） */
+    var pRadius = $('pRadius');
+    if (pRadius) {
+      var rds = [];
+      for (i = 0; i < picked.length; i++) {
+        el = picked[i];
+        if (isSVG(el)) continue;
+        var rad = parseFloat(getComputedStyle(el).borderTopLeftRadius);
+        if (!isFinite(rad)) rad = 0;
+        rds.push(Math.round(rad * (screenScale(el) || 1)));
+      }
+      setCommonNumberInput(pRadius, rds, hasHTML, active);
+      pRadius.disabled = !hasHTML;
+      pRadius.title = hasHTML ? '统一圆角（基础视觉像素；仅 HTML 元素，SVG 自动跳过）' : '所选元素都是 SVG，不支持在此统一圆角';
+    }
+
+    /* 颜色：HTML 改文字色；SVG 改填充或描边 */
+    var pColor = $('pColor'), pColorLabel = $('pColorLabel');
+    if (pColor && pColorLabel) {
+      var targetColors = [];
+      for (i = 0; i < picked.length; i++) {
+        var tgt = getColorTarget(picked[i]);
+        if (tgt && !tgt.unavailable) targetColors.push(tgt.hex);
+      }
+      pColorLabel.textContent = (hasHTML && hasSVG) ? '文字/填充' : (hasSVG ? '填充/描边' : '文字色');
+      pColor.disabled = targetColors.length === 0;
+      var sameColor = targetColors.length > 0 && targetColors.every(function (h) { return h.toLowerCase() === targetColors[0].toLowerCase(); });
+      pColor.title = targetColors.length === 0
+        ? '所选元素没有可直接修改的纯色（可能为渐变、无填充或无描边）'
+        : (sameColor ? '统一' + (hasSVG && !hasHTML ? '填充 / 描边' : '文字 / 填充') + '颜色' : '统一颜色（当前显示第一个可修改元素的颜色；渐变或无填充的 SVG 图形会自动跳过）');
+      if (targetColors.length) setInput(pColor, targetColors[0], active);
+    }
+
+    /* 背景（仅 HTML） */
+    var pBg = $('pBg'), pBgClear = $('pBgClear');
+    if (pBg) {
+      var bgHexes = [], anyBgOpaque = false;
+      for (i = 0; i < picked.length; i++) {
+        el = picked[i];
+        if (isSVG(el)) continue;
+        var bgc = getComputedStyle(el).backgroundColor || 'transparent';
+        if (isTransparentColor(bgc)) bgHexes.push(null);
+        else { anyBgOpaque = true; bgHexes.push(rgb2hex(bgc, '#ffffff')); }
+      }
+      pBg.disabled = !hasHTML;
+      var visibleBgs = bgHexes.filter(function (h) { return !!h; });
+      var sameBg = visibleBgs.length > 0 && visibleBgs.every(function (h) { return h.toLowerCase() === visibleBgs[0].toLowerCase(); });
+      pBg.title = !hasHTML ? '所选元素都是 SVG，不支持在此统一背景色'
+        : (anyBgOpaque ? (sameBg ? '统一背景色（仅 HTML 元素）' : '统一背景色（多个颜色不同时显示第一个；透明元素也会改为该颜色）') : '统一背景色（仅 HTML 元素）');
+      if (hasHTML) setInput(pBg, anyBgOpaque ? visibleBgs[0] : '#ffffff', active);
+      if (pBgClear) {
+        pBgClear.disabled = !hasHTML || !anyBgOpaque;
+        pBgClear.title = !hasHTML ? 'SVG 不支持在此设置背景色' : (anyBgOpaque ? '把所选 HTML 元素的背景色清为透明' : '所选 HTML 元素背景已经是透明');
+      }
+    }
+
+    /* 文字对齐 */
+    var textAlignOk = hasHTML || hasTextSVG;
+    var aligns = [];
+    for (i = 0; i < picked.length; i++) {
+      el = picked[i];
+      svg = isSVG(el);
+      tag = el.tagName.toLowerCase();
+      if (svg) {
+        if (tag !== 'text' && tag !== 'tspan') continue;
+        var csa = getComputedStyle(el);
+        var ta = (csa.getPropertyValue('text-anchor') || csa.textAnchor || 'start').trim();
+        aligns.push(ta === 'middle' ? 'center' : (ta === 'end' ? 'right' : 'left'));
+      } else {
+        var tAlign = getComputedStyle(el).textAlign || 'start';
+        aligns.push(tAlign === 'center' ? 'center' : ((tAlign === 'right' || tAlign === 'end') ? 'right' : 'left'));
+      }
+    }
+    var commonAlign = commonValue(aligns);
+    var alignBtns = [['pL', 'left', '左对齐'], ['pC', 'center', '居中'], ['pR', 'right', '右对齐']];
+    for (i = 0; i < alignBtns.length; i++) {
+      var btn = $(alignBtns[i][0]);
+      if (!btn) continue;
+      btn.disabled = !textAlignOk;
+      btn.classList.toggle('on', textAlignOk && commonAlign === alignBtns[i][1]);
+      btn.title = textAlignOk ? ('统一文字' + alignBtns[i][2] + '（HTML 与图中文字；其余 SVG 自动跳过）') : '所选元素都不支持文字对齐';
+    }
+
+    /* 透明度：应用到全部所选元素 */
+    var ops = [];
+    for (i = 0; i < picked.length; i++) {
+      var opv = parseFloat(getComputedStyle(picked[i]).opacity);
+      if (!isFinite(opv)) opv = 1;
+      ops.push(Math.round(opv * 100) / 100);
+    }
+    var commonOp = null;
+    if (ops.length) {
+      commonOp = ops[0];
+      for (i = 1; i < ops.length; i++) if (Math.abs(ops[i] - commonOp) > 0.005) { commonOp = null; break; }
+    }
+    var pOp = $('pOp');
+    if (pOp) {
+      pOp.disabled = false;
+      pOp.title = '统一透明度（应用到所有所选元素）';
+      if (ops.length) setInput(pOp, commonOp !== null ? commonOp : ops[0], active);
+    }
+    put($('pOpVal'), commonOp !== null ? Math.round(commonOp * 100) + '%' : '混合');
+
+    var pDelBtn = $('pDel');
+    if (pDelBtn) {
+      pDelBtn.textContent = '删除所选 (' + picked.length + ')';
+      pDelBtn.title = '删除选中的 ' + picked.length + ' 个元素（Delete）';
+    }
+    put($('pHint'), '多选：点上方按钮对齐 / 等距；修改字号、圆角、颜色、背景、透明度、文字对齐会统一应用到所选元素。方向键整体微调，Delete 删除所选；单击某个元素会退出多选。');
   }
 
   /* ---------------- 面板操作 ---------------- */
@@ -1387,6 +2116,16 @@
   }
 
   function resizeFont(val) {
+    if (isMulti()) {
+      val = clamp(Math.round(val), 1, 1000);
+      var mres = applyMultiFormat('font', val);
+      var skipped = picked.length - mres.applicable;
+      if (!mres.applicable) toast('所选元素都不支持调整字号');
+      else if (mres.changed) toast('已统一 ' + mres.applicable + ' 个元素的字号为 ' + val + 'px' + (skipped ? '（跳过 ' + skipped + ' 个不适用元素）' : ''));
+      else toast('所选元素字号已经一致');
+      syncMultiPanel(true);
+      return;
+    }
     if (!sel) return;
     if (isSVG(sel) && sel.tagName.toLowerCase() !== 'text' && sel.tagName.toLowerCase() !== 'tspan') return;
     val = clamp(Math.round(val), 1, 1000);
@@ -1397,6 +2136,16 @@
   }
 
   function resizeRadius(val) {
+    if (isMulti()) {
+      val = clamp(Math.round(val), 0, 5000);
+      var rres = applyMultiFormat('radius', val);
+      var rskipped = picked.length - rres.applicable;
+      if (!rres.applicable) toast('所选元素都不支持调整圆角（仅 HTML 元素可调）');
+      else if (rres.changed) toast('已统一 ' + rres.applicable + ' 个元素的圆角为 ' + val + 'px' + (rskipped ? '（跳过 ' + rskipped + ' 个不适用元素）' : ''));
+      else toast('所选元素圆角已经一致');
+      syncMultiPanel(true);
+      return;
+    }
     if (!sel || isSVG(sel)) return;
     val = clamp(Math.round(val), 0, 5000);
     var scale = screenScale(sel) || 1;
@@ -1406,6 +2155,14 @@
   }
 
   function applyAlign(dir) {
+    if (isMulti()) {
+      var ares = applyMultiFormat('align', dir);
+      if (!ares.applicable) toast('所选元素都不支持文字对齐');
+      else if (ares.changed) toast('已统一 ' + ares.applicable + ' 个元素的文字对齐');
+      else toast('所选元素文字对齐已经一致');
+      syncMultiPanel(true);
+      return;
+    }
     if (!sel) return;
     if (isSVG(sel)) {
       var tag = sel.tagName.toLowerCase();
@@ -1655,8 +2412,46 @@
     fr.readAsDataURL(f);
   }
 
+  /* 批量删除：按 DOM 顺序记录节点与位置，一次撤销 / 重做恢复全部 */
+  function deletePicked() {
+    leaveText();
+    var items = [];
+    for (var i = 0; i < picked.length; i++) {
+      var el = picked[i];
+      if (!validPick(el)) continue;
+      var parent = el.parentNode;
+      if (!parent) continue;
+      var nested = false;
+      for (var j = 0; j < picked.length; j++) {
+        if (j !== i && picked[j] && picked[j].isConnected && picked[j] !== el && picked[j].contains(el)) { nested = true; break; }
+      }
+      if (nested) continue;
+      items.push({ el: el, parent: parent, next: el.nextSibling });
+    }
+    if (!items.length) return;
+    items.sort(function (a, b) {
+      if (a.el === b.el) return 0;
+      return (a.el.compareDocumentPosition(b.el) & 4) ? -1 : 1;
+    });
+    for (i = 0; i < items.length; i++) items[i].el.remove();
+    pushHistory({
+      label: '删除 ' + items.length + ' 个元素',
+      mergeKey: null,
+      session: null,
+      undo: function () {
+        for (var k = items.length - 1; k >= 0; k--) reinsert(items[k].el, items[k].parent, items[k].next);
+      },
+      redo: function () {
+        for (var k = 0; k < items.length; k++) if (items[k].el.parentNode) items[k].el.remove();
+      }
+    }, false);
+    select(null);
+    toast('已删除 ' + items.length + ' 个元素，按 Ctrl+Z 可撤销');
+  }
+
   function delSel() {
     if (!sel) return;
+    if (isMulti()) { deletePicked(); return; }
     leaveText();
     var el = sel;
     if (el === document.body || el === document.documentElement) { toast('页面根元素不能删除'); return; }
@@ -1715,6 +2510,12 @@
 
     if (t === document.documentElement || t === document.body) {
       select(null);
+      return;
+    }
+    /* Ctrl / Shift + 点击切换复选；显式多选模式下普通点击也切换复选，不进入拖动 */
+    if (e.ctrlKey || e.metaKey || e.shiftKey || multiMode) {
+      e.preventDefault();
+      toggleMultiPick(t);
       return;
     }
     select(t);
@@ -1829,6 +2630,7 @@
 
   function startResize(e, dir) {
     if (!on || !sel || resize) return;
+    if (isMulti()) return;
     if (!/^(n|s|e|w|ne|nw|se|sw)$/.test(dir)) return;
     var el = sel;
     var rectStart = el.getBoundingClientRect();
@@ -2241,7 +3043,9 @@
       if (ck === 's') { e.preventDefault(); exportHtml(); return; }
       if (ck === 'd') {
         e.preventDefault();
-        if (sel) duplicateSel(); else toast('先选中一个元素，再按 Ctrl+D 复制');
+        if (!sel) toast('先选中一个元素，再按 Ctrl+D 复制');
+        else if (isMulti()) toast('多选状态暂不支持复制，请先单击选中要复制的单个元素');
+        else duplicateSel();
         return;
       }
     }
@@ -2249,6 +3053,7 @@
 
     if (key === 'Escape') {
       if (drag) { finishDrag(true); toast('已取消拖动'); return; }
+      if (multiMode || isMulti()) { e.preventDefault(); select(null); toast('已取消多选'); return; }
       e.preventDefault();
       unmount();
       return;
@@ -2266,12 +3071,14 @@
       var step = e.shiftKey ? 10 : 1;
       var sx = key === 'ArrowLeft' ? -step : (key === 'ArrowRight' ? step : 0);
       var sy = key === 'ArrowUp' ? -step : (key === 'ArrowDown' ? step : 0);
-      nudgeByScreen(sel, sx, sy, step === 10 ? '快速微调位置' : '微调位置');
+      if (isMulti()) nudgeMulti(sx, sy, step === 10 ? '快速微调位置' : '微调位置');
+      else nudgeByScreen(sel, sx, sy, step === 10 ? '快速微调位置' : '微调位置');
       return;
     }
 
     if (key === 'Enter' || key === 'F2') {
       e.preventDefault();
+      if (isMulti()) { toast('多选时暂不支持进入文字编辑，请先单击选中要修改的元素'); return; }
       if (canEditText(sel)) enterText(sel);
       else if (isSVG(sel)) toast('SVG 图形不支持直接改字');
       else if (NON_TEXT[sel.tagName]) toast('该元素不支持直接改字');
@@ -2424,6 +3231,8 @@
       W.addEventListener(l[0], l[1], l[2]);
     }
     updateHistoryButtons();
+    syncMultiButton();
+    refreshMultiBoxes();
     startTick();
     emitChange();
   }
