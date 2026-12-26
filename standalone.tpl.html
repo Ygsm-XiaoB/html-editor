@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HTML 可视化编辑器</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{height:100%;}
+  body{display:flex;flex-direction:column;height:100%;min-height:0;
+    font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+    background:#eef2f6;color:#172538;line-height:1.5;-webkit-font-smoothing:antialiased;}
+  [hidden]{display:none !important;}
+  button{font-family:inherit;}
+  iframe{border:none;}
+
+  /* ---------- 顶栏 ---------- */
+  #top{flex:0 0 auto;min-height:58px;display:flex;align-items:center;gap:14px;padding:8px 18px;position:relative;z-index:5;
+    background:linear-gradient(180deg,#1b4e80,#163f6b);color:#fff;box-shadow:0 2px 14px rgba(10,32,58,.22);}
+  .brand{display:flex;align-items:center;gap:10px;min-width:0;flex:0 0 auto;}
+  .logo{width:34px;height:34px;flex:0 0 auto;border-radius:9px;display:flex;align-items:center;justify-content:center;
+    background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);color:#f3d79d;font-size:17px;line-height:1;}
+  .brandtext{display:flex;flex-direction:column;gap:3px;line-height:1.1;}
+  .brandtext b{font-size:14.5px;font-weight:700;letter-spacing:.03em;white-space:nowrap;}
+  .brandtext span{font-size:10.5px;color:rgba(228,239,250,.62);letter-spacing:.06em;white-space:nowrap;}
+  .actions{display:flex;align-items:center;gap:8px;margin-left:auto;min-width:0;}
+  .meta{display:flex;align-items:center;gap:8px;min-width:0;margin:0 6px 0 8px;}
+  #name{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;color:rgba(240,247,254,.92);}
+  .dirty{font-size:11.5px;color:#ffd98f;white-space:nowrap;letter-spacing:.02em;}
+  .clean{font-size:11.5px;color:#a6e0c4;white-space:nowrap;}
+
+  .btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 14px;border-radius:7px;
+    border:1px solid transparent;font-size:12.5px;line-height:1;letter-spacing:.02em;cursor:pointer;white-space:nowrap;
+    text-decoration:none;transition:background .14s,border-color .14s,color .14s,box-shadow .14s;user-select:none;font-family:inherit;}
+  .btn.ghost{color:#f0f6fc;background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.28);}
+  .btn.ghost:hover{background:rgba(255,255,255,.17);border-color:rgba(255,255,255,.42);}
+  .btn.primary{color:#133858;background:#fff;border-color:#fff;font-weight:700;box-shadow:0 2px 8px rgba(4,22,42,.18);}
+  .btn.primary:hover{background:#fff3db;border-color:#fff3db;}
+  .btn.outline{color:#1a4a78;background:#fff;border-color:#cbd7e4;}
+  .btn.outline:hover{background:#f3f7fb;border-color:#b3c4d6;}
+  .btn.slate{color:#33485f;background:#f5f8fb;border-color:#d9e2ec;}
+  .btn.slate:hover{background:#ecf1f7;}
+  .btn.danger{color:#fff;background:#c0493c;border-color:#c0493c;font-weight:600;}
+  .btn.danger:hover{background:#a93c30;border-color:#a93c30;}
+  .btn:disabled{opacity:.4;cursor:not-allowed;box-shadow:none;}
+  .btn:focus-visible{outline:2px solid #f3c66b;outline-offset:2px;}
+  .btn.big{height:42px;padding:0 22px;font-size:13.5px;border-radius:9px;}
+  #welcome .btn.primary{background:#1a4a78;border-color:#1a4a78;color:#fff;box-shadow:0 8px 20px rgba(22,64,108,.24);}
+  #welcome .btn.primary:hover{background:#16406c;border-color:#16406c;}
+  .file{position:relative;overflow:hidden;display:inline-flex;}
+  .file input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;}
+
+  /* ---------- 舞台 ---------- */
+  #stage{position:relative;flex:1;min-height:0;background:#f1f4f8;overflow:hidden;display:flex;flex-direction:column;}
+  #view{display:block;width:100%;height:100%;flex:1;background:#fff;}
+
+  #notice{position:absolute;left:16px;right:16px;top:12px;z-index:20;display:flex;align-items:flex-start;gap:10px;
+    padding:10px 12px 10px 14px;background:#fff7ed;border:1px solid #f1d2a8;color:#8a4b12;border-radius:10px;
+    font-size:12.5px;line-height:1.65;box-shadow:0 8px 22px rgba(60,40,10,.14);}
+  #notice span{flex:1;}
+  #notice button{flex:0 0 auto;border:none;background:transparent;color:#9a6a3a;cursor:pointer;font-size:18px;line-height:1;padding:0 3px;}
+
+  /* ---------- 欢迎页 ---------- */
+  #welcome{position:absolute;inset:0;z-index:1;overflow:auto;display:flex;align-items:center;justify-content:center;padding:34px 24px;
+    background:radial-gradient(1100px 520px at 88% -12%,#e2edf9 0%,rgba(226,237,249,0) 62%),linear-gradient(180deg,#f8fafc,#edf1f6);}
+  .welcome-inner{width:100%;max-width:1020px;}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:11px;font-weight:700;letter-spacing:.15em;color:#946d22;
+    background:#fbf3e2;border:1px solid #f0ddb6;border-radius:999px;padding:5px 13px;margin-bottom:18px;}
+  #welcome h1{font-size:clamp(24px,3.1vw,35px);line-height:1.32;letter-spacing:.01em;color:#133654;font-weight:800;margin-bottom:12px;}
+  #welcome .lead{max-width:700px;font-size:14.5px;line-height:1.9;color:#52657a;margin-bottom:24px;}
+  .cta{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:30px;}
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:24px;}
+  .card{background:#fff;border:1px solid #e3e9f1;border-radius:14px;padding:18px 18px 16px;box-shadow:0 8px 24px rgba(20,52,84,.06);}
+  .card .ic{width:34px;height:34px;border-radius:9px;background:#eaf1f9;color:#1a4a78;display:flex;align-items:center;justify-content:center;
+    font-size:17px;line-height:1;margin-bottom:12px;font-weight:700;}
+  .card b{display:block;font-size:13.5px;color:#173450;margin-bottom:6px;}
+  .card p{font-size:12.5px;line-height:1.8;color:#6b7c90;}
+  .privacy{display:flex;align-items:center;gap:7px;font-size:12px;line-height:1.8;color:#7f8fa1;}
+  .privacy::before{content:"";flex:0 0 auto;width:6px;height:6px;border-radius:50%;background:#3f9a6b;}
+
+  /* ---------- 底部状态栏 ---------- */
+  #status{flex:0 0 auto;height:30px;display:flex;align-items:center;gap:14px;padding:0 16px;background:#fff;
+    border-top:1px solid #e3e8ef;color:#7b8a9c;font-size:11.5px;letter-spacing:.02em;}
+  #statusText{flex:0 1 auto;color:#4a5a6e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:36%;}
+  #status .keys{flex:1;min-width:0;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#93a0af;}
+  .badge{flex:0 0 auto;padding:3px 9px;border-radius:999px;background:#eef2f6;color:#647487;font-size:11px;font-weight:600;white-space:nowrap;}
+  .badge.editing{background:#fbf1dc;color:#8c631b;}
+  .badge.error{background:#fbe8e5;color:#a53a30;}
+
+  /* ---------- 拖放遮罩 ---------- */
+  #dropMask{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;
+    background:rgba(16,49,82,.62);backdrop-filter:blur(3px);}
+  #dropMask.on{display:flex;}
+  #dropMask .dropbox{border:2px dashed rgba(255,255,255,.72);border-radius:18px;padding:34px 46px;color:#fff;font-size:16px;
+    font-weight:600;letter-spacing:.04em;background:rgba(255,255,255,.08);text-align:center;line-height:1.8;}
+  #dropMask .dropbox small{display:block;font-size:12px;font-weight:400;opacity:.72;}
+
+  /* ---------- 确认对话框 ---------- */
+  #confirm{position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(9,22,38,.48);}
+  #confirm .dlg{width:min(408px,100%);background:#fff;border-radius:14px;padding:22px 22px 18px;box-shadow:0 24px 70px rgba(5,18,35,.38);}
+  #confirm .dlg b{display:block;font-size:15px;color:#16324c;margin-bottom:8px;}
+  #confirm .dlg p{font-size:13px;line-height:1.8;color:#5d6e81;margin-bottom:18px;}
+  #confirm .dlg-actions{display:flex;justify-content:flex-end;gap:8px;}
+
+  /* ---------- 外壳轻提示 ---------- */
+  #toastHost{position:fixed;left:50%;bottom:44px;transform:translate(-50%,8px);z-index:90;max-width:80vw;padding:9px 18px;border-radius:999px;
+    background:#16324f;color:#fff;font-size:12.5px;line-height:1.4;box-shadow:0 8px 24px rgba(8,25,45,.3);opacity:0;pointer-events:none;
+    transition:opacity .18s,transform .18s;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  #toastHost.show{opacity:1;transform:translate(-50%,0);}
+  #toastHost.error{background:#9d3b31;}
+
+  @media (max-width:860px){
+    .brandtext span{display:none;}
+    #name{max-width:130px;}
+    #status .keys{display:none;}
+    #statusText{max-width:65%;}
+    .cards{grid-template-columns:1fr;}
+    #welcome{align-items:flex-start;}
+  }
+  @media (max-width:620px){
+    #top{flex-wrap:wrap;padding:8px 12px;gap:8px;}
+    .actions{margin-left:0;flex-wrap:wrap;}
+    .meta{order:-1;width:100%;margin:0;}
+    #status{padding:0 12px;}
+  }
+</style>
+</head>
+<body>
+<header id="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">✎</span>
+    <div class="brandtext"><b>HTML 可视化编辑器</b><span>页内所见即所得 · 本地离线</span></div>
+  </div>
+  <div class="actions">
+    <label class="btn ghost file" title="打开一个本地 HTML 文件（Ctrl+O）">
+      <input type="file" id="file" accept=".html,.htm,.xhtml,text/html">
+      <span>打开文件</span>
+    </label>
+    <button type="button" class="btn ghost" id="demoBtn" title="加载内置示例页面，先体验一下">打开示例</button>
+    <span id="fileMeta" class="meta" hidden>
+      <span id="name"></span>
+      <span id="dirty" class="dirty" hidden>● 有未导出的修改</span>
+      <span id="clean" class="clean" hidden>已保存</span>
+    </span>
+    <button type="button" class="btn primary" id="export" disabled title="导出修改后的 HTML（Ctrl+S）">导出 HTML</button>
+  </div>
+</header>
+
+<main id="stage">
+  <div id="notice" role="alert" hidden><span id="noticeText"></span><button type="button" id="noticeClose" aria-label="关闭提示">×</button></div>
+  <section id="welcome" aria-label="欢迎">
+    <div class="welcome-inner">
+      <span class="eyebrow">本地离线 · 零依赖 · 即改即导出</span>
+      <h1>把网页变成可以「直接改」的画布</h1>
+      <p class="lead">打开任意 HTML 演示文件，像编辑幻灯片一样改文字、拖元素、调样式。改完导出一份干净的 HTML，原有脚本与动画都会保留。</p>
+      <div class="cta">
+        <label class="btn primary big" for="file">选择 HTML 文件</label>
+        <button type="button" class="btn outline big" id="demoBtn2">先打开示例看看</button>
+      </div>
+      <div class="cards">
+        <div class="card"><div class="ic">✎</div><b>所见即所得</b><p>单击选中、双击改字、拖动移动。右侧面板调整位置、尺寸、颜色、圆角、透明度与层级。</p></div>
+        <div class="card"><div class="ic">↶</div><b>大胆改，随时撤销</b><p>改字、调样式、拖动、增删与复制都会进历史记录，Ctrl+Z 一步回退，Ctrl+Y 重做。</p></div>
+        <div class="card"><div class="ic">↓</div><b>导出干净的 HTML</b><p>自动清理编辑器自己加的节点与标记，保留页面原有的样式、脚本和动画，直接拿去演示。</p></div>
+      </div>
+      <p class="privacy">全程在浏览器本地运行，不联网、不上传。也可以把 .html 文件直接拖到窗口里。</p>
+    </div>
+  </section>
+  <iframe id="view" title="HTML 编辑画布" hidden></iframe>
+  <div id="dropMask" aria-hidden="true"><div class="dropbox">松开鼠标，打开这个 HTML 文件<small>当前未导出的修改会先请你确认</small></div></div>
+</main>
+
+<footer id="status">
+  <span id="statusText">未打开文件</span>
+  <span class="keys">Alt+Shift+E 进入 / 退出编辑 · 双击改字 · Ctrl+Z 撤销 · Ctrl+Y 重做 · Ctrl+S 导出 · ? 查看全部快捷键</span>
+  <span id="modeBadge" class="badge">等待打开</span>
+</footer>
+
+<div id="confirm" hidden>
+  <div class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMsg">
+    <b id="confirmTitle"></b>
+    <p id="confirmMsg"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn slate" id="confirmCancel">取消</button>
+      <button type="button" class="btn danger" id="confirmOk">继续打开</button>
+    </div>
+  </div>
+</div>
+<div id="toastHost" role="status" aria-live="polite"></div>
+
+<!-- 内置示例页面：仅用于演示编辑功能，所有数据均为虚构示例 -->
+<script id="demo-src" type="text/plain"><!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>山海咖啡 · 夏季新品沟通会（示例）</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;color:#1b3347;background:#f4eee4;line-height:1.6;-webkit-font-smoothing:antialiased;}
+  .page{position:relative;max-width:1040px;margin:0 auto;padding:34px 44px 36px;}
+  .top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:18px;border-bottom:1px solid rgba(27,51,71,.12);}
+  .brand{display:flex;align-items:center;gap:10px;}
+  .mark{width:34px;height:34px;border-radius:50%;background:#1b3347;color:#f2c36b;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700;}
+  .brand .bname{font-size:15px;font-weight:700;letter-spacing:.12em;}
+  .tag{font-size:11px;letter-spacing:.1em;color:#8b6a35;background:#f7ebd6;border:1px solid #ecd7b4;padding:4px 11px;border-radius:999px;white-space:nowrap;}
+  .hero{display:flex;justify-content:space-between;align-items:flex-start;gap:28px;padding:34px 0 26px;}
+  .kicker{font-size:12px;letter-spacing:.2em;color:#b0703c;font-weight:700;margin-bottom:10px;}
+  h1{font-size:50px;line-height:1.22;letter-spacing:.01em;color:#152d40;font-weight:800;margin-bottom:14px;}
+  .lead{font-size:15px;color:#5d6f7e;max-width:540px;line-height:1.85;}
+  .badge-disc{position:relative;flex:0 0 auto;width:136px;height:136px;border-radius:50%;background:#e9b959;color:#263c2f;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:800;font-size:15px;line-height:1.45;letter-spacing:.06em;box-shadow:0 10px 24px rgba(180,130,45,.28);transform:rotate(-8deg);margin:14px 26px 0 0;}
+  .badge-disc::after{content:"";position:absolute;inset:9px;border:1px dashed rgba(38,60,47,.45);border-radius:50%;}
+  .stats{display:flex;gap:14px;margin-bottom:24px;}
+  .stat{flex:1;background:#fffdf9;border:1px solid #e9dfd0;border-radius:14px;padding:16px 18px 15px;box-shadow:0 6px 18px rgba(60,45,25,.05);}
+  .stat .label{font-size:12px;color:#7d8a93;letter-spacing:.04em;margin-bottom:6px;}
+  .stat .num{font-size:30px;font-weight:800;color:#17324a;line-height:1.25;}
+  .stat .num small{font-size:14px;font-weight:700;color:#b0703c;margin-left:2px;}
+  .stat .delta{font-size:11.5px;color:#8b9aa6;margin-top:4px;}
+  .panel{display:flex;gap:22px;align-items:stretch;}
+  .chart{flex:1.35;min-width:0;background:#fffdf9;border:1px solid #e9dfd0;border-radius:16px;padding:20px 22px 14px;box-shadow:0 8px 24px rgba(60,45,25,.06);}
+  .chart h2{font-size:15px;color:#17324a;font-weight:700;margin-bottom:2px;}
+  .chart .sub{font-size:11.5px;color:#8b97a1;margin-bottom:8px;}
+  .chart svg{display:block;width:100%;height:auto;}
+  .side{flex:1;min-width:0;display:flex;flex-direction:column;gap:14px;}
+  .note{background:#17364c;color:#e9f0f4;border-radius:16px;padding:20px 20px 18px;}
+  .note h3{font-size:15px;font-weight:700;margin-bottom:8px;color:#fff;}
+  .note p{font-size:12.5px;line-height:1.9;color:#c5d4de;}
+  .note .points{margin-top:10px;list-style:none;}
+  .note .points li{font-size:12.5px;color:#dbe6ed;padding-left:14px;position:relative;line-height:2;}
+  .note .points li::before{content:"";position:absolute;left:0;top:10px;width:5px;height:5px;border-radius:50%;background:#e9b959;}
+  .foot{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:24px;flex-wrap:wrap;}
+  .foot .left{display:flex;align-items:center;gap:18px;flex-wrap:wrap;}
+  .btn-main{display:inline-block;padding:11px 24px;background:#c65d3b;color:#fff;border:none;border-radius:9px;font-family:inherit;font-size:14px;font-weight:700;letter-spacing:.04em;cursor:pointer;box-shadow:0 6px 14px rgba(198,93,59,.28);}
+  .link{font-size:13px;color:#1b4a6e;font-weight:600;text-decoration:none;border-bottom:1px solid rgba(27,74,110,.3);padding-bottom:2px;}
+  .foot .hint{font-size:11.5px;color:#95a0aa;}
+  @media (max-width:820px){
+    .page{padding:24px;}
+    .hero{flex-direction:column;}
+    .badge-disc{display:none;}
+    h1{font-size:38px;}
+    .panel{flex-direction:column;}
+    .stats{flex-direction:column;}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="brand"><span class="mark">山</span><span class="bname">山海咖啡</span></div>
+    <span class="tag">2026 夏季新品 · 内部沟通（示例）</span>
+  </header>
+
+  <section class="hero">
+    <div>
+      <div class="kicker">SUMMER 2026 · 新品沟通会</div>
+      <h1>把海风装进<br>这个夏天</h1>
+      <p class="lead">三款以冷萃与热带果香为灵感的新品，将于 7 月在全国门店陆续上线。本页为沟通会演示稿，所有数据均为示例。</p>
+    </div>
+    <div class="badge-disc">夏日<br>限定</div>
+  </section>
+
+  <section class="stats">
+    <div class="stat">
+      <div class="label">预计首月尝鲜客流（示例）</div>
+      <div class="num">128<small>万人次</small></div>
+      <div class="delta">较去年夏季新品 +18%</div>
+    </div>
+    <div class="stat">
+      <div class="label">新品销量占比（示例）</div>
+      <div class="num">32<small>%</small></div>
+      <div class="delta">上市首月目标占比</div>
+    </div>
+    <div class="stat">
+      <div class="label">会员复购率（示例）</div>
+      <div class="num">46<small>%</small></div>
+      <div class="delta">较上季提升 5 个百分点</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="chart">
+      <h2>近六个月新品销量走势（示例数据）</h2>
+      <div class="sub">单位：万杯 · 仅用于演示编辑功能</div>
+      <svg viewBox="0 0 560 230" role="img" aria-label="近六个月新品销量示例柱状图">
+        <g stroke="#e7dfd3" stroke-width="1">
+          <line x1="46" y1="30" x2="540" y2="30"></line>
+          <line x1="46" y1="67.5" x2="540" y2="67.5"></line>
+          <line x1="46" y1="105" x2="540" y2="105"></line>
+          <line x1="46" y1="142.5" x2="540" y2="142.5"></line>
+        </g>
+        <line x1="46" y1="180" x2="540" y2="180" stroke="#cfc3b2" stroke-width="1.5"></line>
+        <g font-size="11" fill="#9aa5ae" text-anchor="end">
+          <text x="38" y="34">100</text>
+          <text x="38" y="71.5">75</text>
+          <text x="38" y="109">50</text>
+          <text x="38" y="146.5">25</text>
+          <text x="38" y="184">0</text>
+        </g>
+        <g fill="#e9b959">
+          <rect x="79" y="117" width="38" height="63" rx="6"></rect>
+          <rect x="157" y="97.5" width="38" height="82.5" rx="6"></rect>
+          <rect x="235" y="108" width="38" height="72" rx="6"></rect>
+          <rect x="313" y="78" width="38" height="102" rx="6"></rect>
+          <rect x="391" y="69" width="38" height="111" rx="6"></rect>
+        </g>
+        <rect x="469" y="42" width="38" height="138" rx="6" fill="#c65d3b"></rect>
+        <g font-size="12" font-weight="700" fill="#6d5a3a" text-anchor="middle">
+          <text x="98" y="108">42</text>
+          <text x="176" y="88">55</text>
+          <text x="254" y="99">48</text>
+          <text x="332" y="69">68</text>
+          <text x="410" y="60">74</text>
+        </g>
+        <text x="488" y="33" font-size="12" font-weight="700" fill="#b24f2f" text-anchor="middle">92</text>
+        <g font-size="12" fill="#7d8a93" text-anchor="middle">
+          <text x="98" y="202">1月</text>
+          <text x="176" y="202">2月</text>
+          <text x="254" y="202">3月</text>
+          <text x="332" y="202">4月</text>
+          <text x="410" y="202">5月</text>
+          <text x="488" y="202">6月</text>
+        </g>
+      </svg>
+    </div>
+    <div class="side">
+      <div class="note">
+        <h3>本次上新亮点</h3>
+        <p>以「清爽、低负担、有记忆点」为关键词，覆盖早晨提神与午后解馋两个时段。</p>
+        <ul class="points">
+          <li>海盐椰青海冷萃</li>
+          <li>青提茉莉气泡美式</li>
+          <li>芒果百香果冰博客拿铁</li>
+        </ul>
+      </div>
+      <div class="note">
+        <h3>给门店伙伴的一句话</h3>
+        <p>每一杯都先说清楚风味，再邀请顾客尝一口。让顾客记住的不只是新品，还有你的介绍。</p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <div class="left">
+      <button type="button" class="btn-main">查看上市排期</button>
+      <a class="link" href="#materials">下载物料清单 →</a>
+    </div>
+    <span class="hint">示例页面 · 数据均为虚构 · 可在本页任意修改</span>
+  </footer>
+</div>
+</body>
+</html></script>
+
+<script id="core-src" type="text/plain">/*__CORE__*/</script>
+<script>
+(function () {
+  'use strict';
+
+  var frame = document.getElementById('view');
+  var fileInput = document.getElementById('file');
+  var exportBtn = document.getElementById('export');
+  var noticeEl = document.getElementById('notice');
+  var noticeText = document.getElementById('noticeText');
+  var noticeClose = document.getElementById('noticeClose');
+  var confirmEl = document.getElementById('confirm');
+  var toastEl = document.getElementById('toastHost');
+  var dropMask = document.getElementById('dropMask');
+  var welcomeEl = document.getElementById('welcome');
+  var metaEl = document.getElementById('fileMeta');
+  var nameEl = document.getElementById('name');
+  var dirtyEl = document.getElementById('dirty');
+  var cleanEl = document.getElementById('clean');
+  var statusText = document.getElementById('statusText');
+  var modeBadge = document.getElementById('modeBadge');
+  var confirmCancel = document.getElementById('confirmCancel');
+  var confirmOk = document.getElementById('confirmOk');
+
+  var coreSrc = document.getElementById('core-src').textContent;
+  var demoHtml = document.getElementById('demo-src').textContent.trim();
+  var DEMO_NAME = '山海咖啡·夏季新品沟通会（示例）.html';
+
+  /* 画布意外被导航（页面脚本改 location、表单等）时会话已丢失：
+     不要再让外壳拿着旧 window 的 API 假装还能导出，而是明确告知并禁用导出。 */
+  function markCanvasLost() {
+    cleanupCore();
+    exportBtn.disabled = true;
+    modeBadge.textContent = '会话已断开';
+    modeBadge.className = 'badge error';
+    dirtyEl.hidden = true;
+    cleanEl.hidden = true;
+    showNotice('画布页面发生了跳转或刷新，编辑会话已断开。尚未导出的修改可能已丢失，请重新打开文件。');
+  }
+
+  frame.addEventListener('load', function () {
+    if (!state.session || !state.injected) return;
+    var w = null, ok = false;
+    try {
+      w = frame.contentWindow;
+      ok = !!(w && w.__HEDIT__ === state.api && w.document && w.document.getElementById('__hedit_host'));
+    } catch (e) { ok = false; }
+    if (!ok) markCanvasLost();
+  });
+
+  var state = {
+    loadToken: 0,
+    loaded: false,      /* 画布已载入（即使注入失败） */
+    injected: false,    /* 核心注入成功，可编辑可导出 */
+    dirty: false,
+    editing: false,
+    api: null,
+    unsub: null,
+    fileName: '',
+    session: null
+  };
+
+  /* ---------------- 小工具 ---------------- */
+  function errMsg(e) {
+    if (!e) return '未知错误';
+    return e.message ? String(e.message) : String(e);
+  }
+
+  function bytesToText(buf) {
+    var u8 = new Uint8Array(buf);
+    var tag = '';
+    if (u8.length >= 3 && u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) tag = 'utf-8';
+    else if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) tag = 'utf-16le';
+    else if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) tag = 'utf-16be';
+    if (tag === 'utf-8') return { text: new TextDecoder('utf-8').decode(u8.subarray(3)), utf8: true };
+    if (tag === 'utf-16le' || tag === 'utf-16be') return { text: new TextDecoder(tag).decode(u8.subarray(2)), utf8: false };
+    try {
+      return { text: new TextDecoder('utf-8', { fatal: true }).decode(u8), utf8: true };
+    } catch (e) {
+      try { return { text: new TextDecoder('gb18030').decode(u8), utf8: false }; }
+      catch (e2) { return { text: new TextDecoder('utf-8').decode(u8), utf8: true }; }
+    }
+  }
+
+  /* 非 UTF-8 源文件被转成 Unicode 文本后，导出的文件统一按 UTF-8 保存，需同步 charset 声明 */
+  function normalizeCharset(html) {
+    var out = html
+      .replace(/(<meta\b[^>]*\bcharset\s*=\s*["']?)([^"'\s>\/;]+)/gi, '$1utf-8')
+      .replace(/(<meta\b[^>]*\bcontent\s*=\s*["'][^"']*?charset=)([^"'\s;>]+)/gi, '$1utf-8');
+    if (!/<meta\b[^>]*\bcharset\s*=/i.test(out)) {
+      out = out.replace(/<head\b[^>]*>/i, function (m) { return m + '<meta charset="utf-8">'; });
+    }
+    return out;
+  }
+
+  function outputName(name) {
+    var base = String(name || 'page').replace(/\.(html?|xhtml)$/i, '');
+    return base + '-已编辑.html';
+  }
+
+  function formatSize(n) {
+    if (!n && n !== 0) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1024 / 1024).toFixed(2) + ' MB';
+  }
+
+  /* 下载由顶层窗口发起：浏览器会拦截 srcdoc iframe 内程序化触发的下载 */
+  function parentDownload(html, name) {
+    var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = name || 'page.html';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      try { URL.revokeObjectURL(url); } catch (e) {}
+      if (a.parentNode) a.parentNode.removeChild(a);
+    }, 6000);
+  }
+
+  var flashTimer = 0;
+  function flash(msg, isError) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.classList.toggle('error', !!isError);
+    toastEl.classList.add('show');
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(function () { toastEl.classList.remove('show'); flashTimer = 0; }, 2800);
+  }
+
+  function showNotice(msg) {
+    if (!noticeEl) return;
+    noticeText.textContent = msg;
+    noticeEl.hidden = false;
+  }
+
+  function hideNotice() {
+    if (noticeEl) noticeEl.hidden = true;
+  }
+  if (noticeClose) noticeClose.addEventListener('click', hideNotice);
+
+  /* ---------------- 确认对话框 ---------------- */
+  var confirmResolve = null;
+  function askConfirm(title, msg, okText) {
+    return new Promise(function (resolve) {
+      if (confirmResolve) { var prev = confirmResolve; confirmResolve = null; prev(false); }
+      confirmResolve = resolve;
+      document.getElementById('confirmTitle').textContent = title;
+      document.getElementById('confirmMsg').textContent = msg;
+      confirmOk.textContent = okText || '确定';
+      confirmEl.hidden = false;
+      try { confirmCancel.focus(); } catch (e) {}
+    });
+  }
+  function settleConfirm(val) {
+    var r = confirmResolve;
+    confirmResolve = null;
+    confirmEl.hidden = true;
+    if (r) r(val);
+  }
+  confirmCancel.addEventListener('click', function () { settleConfirm(false); });
+  confirmOk.addEventListener('click', function () { settleConfirm(true); });
+  confirmEl.addEventListener('pointerdown', function (e) { if (e.target === confirmEl) settleConfirm(false); });
+
+  /* ---------------- 读取文件 ---------------- */
+  function handleFile(file) {
+    if (!file) return;
+    var okName = /\.(html?|xhtml)$/i.test(file.name || '');
+    var okType = file.type === 'text/html' || file.type === 'application/xhtml+xml';
+    if (!okName && !okType) {
+      flash('只支持打开 .html / .htm / .xhtml 文件', true);
+      return;
+    }
+    if (file.size === 0) {
+      flash('这个文件是空的，换一个 HTML 文件试试', true);
+      return;
+    }
+    var reader = new FileReader();
+    reader.onerror = function () { flash('读取文件失败，请重试', true); };
+    reader.onload = function () {
+      var decoded;
+      try { decoded = bytesToText(reader.result); }
+      catch (e) { flash('文件解码失败：' + errMsg(e), true); return; }
+      var text = decoded.text;
+      if (!decoded.utf8) text = normalizeCharset(text);
+      if (!/\S/.test(text)) { flash('这个文件没有可显示的内容', true); return; }
+      openHtml(file.name, text, file.size);
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  fileInput.addEventListener('change', function () {
+    var f = this.files && this.files[0];
+    this.value = '';
+    if (f) handleFile(f);
+  });
+
+  function openHtml(name, text, size) {
+    if (state.dirty && state.loaded) {
+      askConfirm('当前页面有未导出的修改', '打开新文件会丢弃这些还没有导出的修改，确定要继续吗？', '继续打开').then(function (ok) {
+        if (ok) reallyOpen(name, text, size);
+      });
+    } else {
+      reallyOpen(name, text, size);
+    }
+  }
+
+  /* ---------------- 载入画布 ---------------- */
+  function cleanupCore() {
+    if (state.unsub) { try { state.unsub(); } catch (e) {} state.unsub = null; }
+    state.api = null;
+    state.session = null;
+    state.injected = false;
+    state.editing = false;
+    state.dirty = false;
+  }
+
+  /* 画布保护（独立编辑器专属）：
+     srcdoc 文档里的链接默认会按父页面地址解析并导航，哪怕只是 #锚点 也会把画布带离
+     同源文档，导致编辑会话断开。这里在冒泡阶段兜底：页面自身已经 preventDefault 的
+     交互不碰；#锚点 改为滚动到目标；http(s) 外链在新标签打开；其余相对链接只提示不跳转。 */
+  var guardTipAt = 0;
+  function installCanvasGuards(w) {
+    try {
+      w.addEventListener('click', function (ev) {
+        if (!state.injected || !state.api) return;
+        try { if (state.api.isOn()) return; } catch (e) { return; }
+        if (ev.defaultPrevented) return;
+        var path = ev.composedPath ? ev.composedPath() : [];
+        var host = w.document.getElementById('__hedit_host');
+        if (host && path.indexOf(host) !== -1) return;
+        var t = ev.target;
+        var a = (t && t.closest) ? t.closest('a[href]') : null;
+        if (!a) return;
+        var raw = String(a.getAttribute('href') || '').trim();
+        if (!raw) return;
+        if (/^javascript:/i.test(raw)) { ev.preventDefault(); return; }
+        if (raw.charAt(0) === '#') {
+          ev.preventDefault();
+          var id = raw.slice(1);
+          try { id = decodeURIComponent(id); } catch (e) {}
+          if (!id) { try { w.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e2) { w.scrollTo(0, 0); } return; }
+          var target = w.document.getElementById(id);
+          if (!target) {
+            var named = w.document.getElementsByName(id);
+            if (named && named.length) target = named[0];
+          }
+          if (target && target.scrollIntoView) {
+            try { target.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e3) { target.scrollIntoView(true); }
+          }
+          return;
+        }
+        ev.preventDefault();
+        if (/^https?:\/\//i.test(raw)) {
+          try { w.open(raw, '_blank', 'noopener'); } catch (e4) {}
+          return;
+        }
+        var now = Date.now();
+        if (now - guardTipAt > 2500) {
+          guardTipAt = now;
+          flash('预览模式不会让画布里的链接带走编辑会话；导出后或在扩展模式中可正常跳转', false);
+        }
+      }, false);
+      w.addEventListener('submit', function (ev) {
+        if (!state.injected || !state.api) return;
+        try { if (state.api.isOn()) return; } catch (e) { return; }
+        if (ev.defaultPrevented) return;
+        ev.preventDefault();
+        flash('预览模式已阻止表单提交离开画布；可在导出后的页面中提交', false);
+      }, false);
+    } catch (e) {}
+  }
+
+  function reallyOpen(name, text, size) {
+    var token = ++state.loadToken;
+    cleanupCore();
+    state.loaded = false;
+    state.fileName = name;
+    hideNotice();
+    exportBtn.disabled = true;
+    dirtyEl.hidden = true;
+    cleanEl.hidden = true;
+    metaEl.hidden = false;
+    nameEl.textContent = name;
+    nameEl.title = name;
+    modeBadge.textContent = '载入中…';
+    modeBadge.className = 'badge';
+    statusText.textContent = '正在载入：' + name;
+
+    frame.onload = function () {
+      if (token !== state.loadToken) return;
+      frame.onload = null;
+      onFrameLoaded(token, name, size || new Blob([text]).size);
+    };
+    frame.srcdoc = text;
+  }
+
+  function injectCore(w) {
+    var err = '';
+    try {
+      var doc = w.document;
+      var sc = doc.createElement('script');
+      sc.textContent = coreSrc + '\n//# sourceURL=hedit-editor-core.js';
+      (doc.head || doc.documentElement).appendChild(sc);
+      if (sc.parentNode) sc.parentNode.removeChild(sc);
+    } catch (e1) {
+      err = errMsg(e1);
+    }
+    var exists = false;
+    try { exists = !!(w.__HEDIT__ && typeof w.__HEDIT__.exportHtml === 'function'); } catch (e) {}
+    if (!exists) {
+      try { w.eval(coreSrc); } catch (e2) { err = errMsg(e2); }
+    }
+    try { exists = !!(w.__HEDIT__ && typeof w.__HEDIT__.exportHtml === 'function'); } catch (e3) {}
+    return { ok: exists, error: err };
+  }
+
+  function onFrameLoaded(token, name, size) {
+    var w = null;
+    try { w = frame.contentWindow; } catch (e) {}
+    var res = { ok: false, error: '无法访问编辑画布' };
+    if (w) res = injectCore(w);
+
+    state.loaded = true;
+    state.fileName = name;
+
+    if (!res.ok || !state.loaded) {
+      /* 注入失败：仍把页面原样显示出来，给出明确说明 */
+      state.api = null;
+      state.injected = false;
+      frame.hidden = false;
+      welcomeEl.hidden = true;
+      exportBtn.disabled = true;
+      metaEl.hidden = false;
+      dirtyEl.hidden = true;
+      cleanEl.hidden = true;
+      modeBadge.textContent = '不可编辑';
+      modeBadge.className = 'badge error';
+      statusText.textContent = '已打开：' + name + ' · ' + formatSize(size);
+      showNotice('这个页面阻止了编辑器注入' + (res.error ? '（' + res.error + '）' : '') +
+        '。常见原因是页面自带的内容安全策略（CSP）。可以改用浏览器扩展方式编辑，或换一个页面试试。');
+      return;
+    }
+
+    var api = state.api = w.__HEDIT__;
+    try { api.init(); } catch (e) {}
+    try { api.setDownloadName(outputName(name)); } catch (e2) {}
+    try { api.setExportHandler(function (html, fileName) { parentDownload(html, fileName); }); } catch (e2b) {}
+    try {
+      state.unsub = api.onChange(function () { refreshState(); });
+    } catch (e3) {}
+
+    /* 加载时给画布里的拖放做桥接：未进入编辑模式时把文件交给外壳打开 */
+    try {
+      var doc = w.document;
+      doc.addEventListener('dragover', function (ev) {
+        if (hasFiles(ev)) { ev.preventDefault(); }
+      }, true);
+      doc.addEventListener('drop', function (ev) {
+        if (!hasFiles(ev)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+        if (f) handleFile(f);
+      }, true);
+    } catch (e4) {}
+
+    installCanvasGuards(w);
+
+    state.injected = true;
+    frame.hidden = false;
+    welcomeEl.hidden = true;
+    exportBtn.disabled = false;
+    statusText.textContent = '已打开：' + name + ' · ' + formatSize(size);
+
+    state.session = { token: token };
+    refreshState();
+    /* 把焦点交给画布，之后快捷键由画布内的编辑器响应 */
+    try { w.focus(); } catch (e6) {}
+  }
+
+  /* ---------------- 状态同步 ---------------- */
+  function refreshState() {
+    if (!state.loaded) return;
+    metaEl.hidden = false;
+    nameEl.textContent = state.fileName;
+    nameEl.title = state.fileName;
+    if (!state.injected || !state.api) {
+      dirtyEl.hidden = true;
+      cleanEl.hidden = true;
+      modeBadge.textContent = '不可编辑';
+      modeBadge.className = 'badge error';
+      return;
+    }
+    var dirty = false, editing = false;
+    try { dirty = !!state.api.isDirty(); } catch (e) {}
+    try { editing = !!state.api.isOn(); } catch (e2) {}
+    state.dirty = dirty;
+    state.editing = editing;
+    dirtyEl.hidden = !dirty;
+    cleanEl.hidden = dirty;
+    exportBtn.disabled = false;
+    if (editing) {
+      modeBadge.textContent = '编辑中';
+      modeBadge.className = 'badge editing';
+    } else {
+      modeBadge.textContent = '预览模式';
+      modeBadge.className = 'badge';
+    }
+    document.title = (dirty ? '● ' : '') + state.fileName + ' · HTML 可视化编辑器';
+  }
+
+  /* ---------------- 导出 ---------------- */
+  function doExport() {
+    if (!state.injected || !state.api) {
+      flash('当前页面不可编辑，无法导出', true);
+      return;
+    }
+    try {
+      state.api.exportHtml();
+    } catch (e) {
+      showNotice('导出失败：' + errMsg(e));
+    }
+    /* 导出后把键盘焦点还给画布，继续按方向键 / Ctrl+Z 仍然作用在画布上 */
+    try { if (frame.contentWindow) frame.contentWindow.focus(); } catch (e2) {}
+  }
+  exportBtn.addEventListener('click', doExport);
+
+  /* ---------------- 示例与拖放 ---------------- */
+  function openDemo() {
+    openHtml(DEMO_NAME, demoHtml, new Blob([demoHtml]).size);
+  }
+  document.getElementById('demoBtn').addEventListener('click', openDemo);
+  document.getElementById('demoBtn2').addEventListener('click', openDemo);
+
+  function hasFiles(e) {
+    var dt = e && e.dataTransfer;
+    if (!dt || !dt.types) return false;
+    for (var i = 0; i < dt.types.length; i++) if (dt.types[i] === 'Files') return true;
+    return false;
+  }
+
+  var dragDepth = 0;
+  window.addEventListener('dragenter', function (e) {
+    if (!hasFiles(e) || !confirmEl.hidden) return;
+    dragDepth++;
+    dropMask.classList.add('on');
+  });
+  window.addEventListener('dragover', function (e) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = 'copy'; } catch (err) {}
+  });
+  window.addEventListener('dragleave', function (e) {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropMask.classList.remove('on');
+  });
+  window.addEventListener('drop', function (e) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    dropMask.classList.remove('on');
+    var f = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) handleFile(f);
+  });
+
+  /* ---------------- 键盘：外壳焦点下的转发 ---------------- */
+  document.addEventListener('keydown', function (e) {
+    if (!confirmEl.hidden) {
+      if (e.key === 'Escape') { e.preventDefault(); settleConfirm(false); }
+      return;
+    }
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyE' || /^e$/i.test(e.key || ''))) {
+      if (state.api) {
+        e.preventDefault();
+        try { state.api.toggle(); } catch (err) {}
+        try { frame.focus(); } catch (err2) {}
+      }
+      return;
+    }
+    var ctrl = e.ctrlKey || e.metaKey;
+    if (!ctrl) {
+      if (e.key === 'Escape' && state.injected && state.api && state.api.isOn()) {
+        try { state.api.unmount(); } catch (err3) {}
+      }
+      return;
+    }
+    var k = String(e.key || '').toLowerCase();
+    if (k === 's') {
+      e.preventDefault();
+      doExport();
+    } else if (k === 'o') {
+      e.preventDefault();
+      fileInput.click();
+    } else if (k === 'z' && state.injected && state.api && state.api.isOn()) {
+      e.preventDefault();
+      if (e.shiftKey) state.api.redo(); else state.api.undo();
+    } else if (k === 'y' && state.injected && state.api && state.api.isOn()) {
+      e.preventDefault();
+      state.api.redo();
+    }
+  });
+
+  /* ---------------- 离开前提醒 ---------------- */
+  window.addEventListener('beforeunload', function (e) {
+    if (state.loaded && state.dirty) {
+      e.preventDefault();
+      e.returnValue = '';
+      return '';
+    }
+  });
+
+  /* 供调试 / 自动化测试读取的内部状态（不影响正常使用） */
+  window.__HEDIT_STANDALONE__ = state;
+})();
+</script>
+</body>
+</html>
